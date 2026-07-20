@@ -20,7 +20,7 @@ export class CicdStack extends Stack {
   constructor(scope: Construct, id: string, props: CicdStackProps) {
     super(scope, id, props);
     const { settings } = props;
-    const { projectName, githubOrg, githubRepo } = settings;
+    const { projectName, githubOrg, githubRepo, githubOrgId, githubRepoId } = settings;
 
     const providerArn = settings.createOidcProvider
       ? new iam.OpenIdConnectProvider(this, "GithubOidcProvider", {
@@ -33,8 +33,19 @@ export class CicdStack extends Stack {
           `arn:aws:iam::${this.account}:oidc-provider/token.actions.githubusercontent.com`,
         ).openIdConnectProviderArn;
 
-    // Trust GitHub Actions from this repo (any branch). Tighten `sub` to a
-    // specific branch (e.g. :ref:refs/heads/main) for stricter environments.
+    // Trust GitHub Actions from this repo (any branch). GitHub now embeds
+    // immutable owner/repo IDs in the OIDC `sub` claim
+    // (`repo:<org>@<orgId>/<repo>@<repoId>:...`, enforced for repos created or
+    // renamed after 2026-07-15). Accept both the legacy and immutable formats
+    // so deploys keep working through the transition. Supplying githubOrgId /
+    // githubRepoId pins the immutable match to exact IDs; otherwise it falls
+    // back to an `@*` wildcard. Tighten `:*` to a specific branch
+    // (e.g. :ref:refs/heads/main) for stricter environments.
+    const legacySub = `repo:${githubOrg}/${githubRepo}:*`;
+    const immutableSub =
+      githubOrgId && githubRepoId
+        ? `repo:${githubOrg}@${githubOrgId}/${githubRepo}@${githubRepoId}:*`
+        : `repo:${githubOrg}@*/${githubRepo}@*:*`;
     const principal = new iam.OpenIdConnectPrincipal(
       iam.OpenIdConnectProvider.fromOpenIdConnectProviderArn(this, "TrustProvider", providerArn),
       {
@@ -42,7 +53,7 @@ export class CicdStack extends Stack {
           "token.actions.githubusercontent.com:aud": GITHUB_OIDC_AUD,
         },
         StringLike: {
-          "token.actions.githubusercontent.com:sub": `repo:${githubOrg}/${githubRepo}:*`,
+          "token.actions.githubusercontent.com:sub": [legacySub, immutableSub],
         },
       },
     );

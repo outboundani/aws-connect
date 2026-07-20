@@ -23,7 +23,7 @@ describe("CicdStack", () => {
     });
   });
 
-  it("creates a deploy role scoped to the configured repo via OIDC sub", () => {
+  it("trusts both the legacy and immutable OIDC sub formats", () => {
     const template = synth({ githubOrg: "acme", githubRepo: "connect-poc" });
     template.hasResourceProperties("AWS::IAM::Role", {
       RoleName: "dev-connect-poc-github-actions",
@@ -33,7 +33,35 @@ describe("CicdStack", () => {
             Condition: {
               StringEquals: { "token.actions.githubusercontent.com:aud": "sts.amazonaws.com" },
               StringLike: {
-                "token.actions.githubusercontent.com:sub": "repo:acme/connect-poc:*",
+                "token.actions.githubusercontent.com:sub": [
+                  "repo:acme/connect-poc:*",
+                  "repo:acme@*/connect-poc@*:*",
+                ],
+              },
+            },
+          }),
+        ]),
+      },
+    });
+  });
+
+  it("pins the immutable OIDC sub to exact IDs when provided", () => {
+    const template = synth({
+      githubOrg: "acme",
+      githubRepo: "connect-poc",
+      githubOrgId: "123456",
+      githubRepoId: "456789",
+    });
+    template.hasResourceProperties("AWS::IAM::Role", {
+      AssumeRolePolicyDocument: {
+        Statement: Match.arrayWith([
+          Match.objectLike({
+            Condition: {
+              StringLike: {
+                "token.actions.githubusercontent.com:sub": [
+                  "repo:acme/connect-poc:*",
+                  "repo:acme@123456/connect-poc@456789:*",
+                ],
               },
             },
           }),
