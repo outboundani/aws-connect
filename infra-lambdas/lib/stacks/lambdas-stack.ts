@@ -1,0 +1,310 @@
+import * as path from "path";
+import { Construct } from "constructs";
+import { Duration, SecretValue, Stack, StackProps } from "aws-cdk-lib";
+import * as cloudwatch from "aws-cdk-lib/aws-cloudwatch";
+import * as cwActions from "aws-cdk-lib/aws-cloudwatch-actions";
+import * as events from "aws-cdk-lib/aws-events";
+import * as targets from "aws-cdk-lib/aws-events-targets";
+import * as iam from "aws-cdk-lib/aws-iam";
+import { SqsEventSource } from "aws-cdk-lib/aws-lambda-event-sources";
+import * as secretsmanager from "aws-cdk-lib/aws-secretsmanager";
+import * as sns from "aws-cdk-lib/aws-sns";
+import * as sqs from "aws-cdk-lib/aws-sqs";
+import * as subscriptions from "aws-cdk-lib/aws-sns-subscriptions";
+import * as ssm from "aws-cdk-lib/aws-ssm";
+import { EnvironmentConfig } from "../config/environments";
+import { resourceName, ssmParamPath, ssmParamPrefix } from "../config/naming";
+import { CampaignLambda } from "../constructs/lambda-function";
+import { QueueWithDlq } from "../constructs/sqs-queue";
+
+const METRIC_NAMESPACE = "OutboundIQ/Campaign";
+const COMPONENT = "workflow-outbound-campaign";
+const NUMBER_IMPORT_METRIC_NAMESPACE = "OutboundIQ/NumberImport";
+
+// Handlers live in the sibling workflow component; esbuild bundles src/common in.
+// projectRoot is anchored at the workflow component so esbuild + deps resolve.
+const WORKFLOW_ROOT = path.join(__dirname, "..", "..", "..", "workflow-outbound-campaign");
+const HANDLER_ROOT = path.join(WORKFLOW_ROOT, "src", "handlers");
+const WORKFLOW_LOCKFILE = path.join(WORKFLOW_ROOT, "package-lock.json");
+
+// The number-import Lambda lives in its own sibling workflow component.
+const NUMBER_IMPORT_COMPONENT = "workflow-outboundiq-number-import";
+const NUMBER_IMPORT_ROOT = path.join(__dirname, "..", "..", "..", NUMBER_IMPORT_COMPONENT);
+const NUMBER_IMPORT_HANDLER_ROOT = path.join(NUMBER_IMPORT_ROOT, "src", "handlers");
+const NUMBER_IMPORT_LOCKFILE = path.join(NUMBER_IMPORT_ROOT, "package-lock.json");
+
+export interface LambdasStackProps extends StackProps {
+  config: EnvironmentConfig;
+}
+
+export class LambdasStack extends Stack {
+  constructor(scope: Construct, id: string, props: LambdasStackProps) {
+    super(scope, id, props);
+    const { config } = props;
+    const prefix = ssmParamPrefix(config);
+
+    // --- OutboundIQ API key secret (seeded CHANGE_ME; populated out-of-band) ---
+    const apiKeySecret = new secretsmanager.Secret(this, "OutboundIqApiKey", {
+      secretName: resourceName(config, "outboundiq-api-key"),
+      description: "OutboundIQ API bearer token. Replace the CHANGE_ME placeholder after deploy.",
+      secretStringValue: SecretValue.unsafePlainText("CHANGE_ME"),
+    });
+
+    // --- Runtime SSM config (read by Lambdas at runtime; changeable, no redeploy) ---
+    new ssm.StringParameter(this, "ApiBaseUrlParam", {
+      parameterName: ssmParamPath(config, "outboundiq/api-base-url"),
+      stringValue: "https://api.outboundiq.cloud",
+      description:
+        "OutboundIQ API base URL. Change to repoint Lambdas (e.g. dev endpoint) without redeploy.",
+    });
+
+    // --- Post-call SQS queue + DLQ (3 retries, 14-day DLQ retention) ---
+    const postCall = new QueueWithDlq(this, "PostCall", {
+      config,
+      name: "post-call",
+      maxReceiveCount: 3,
+      dlqRetention: Duration.days(14),
+    });
+
+    const ssmReadPolicy = new iam.PolicyStatement({
+      actions: ["ssm:GetParameter", "ssm:GetParameters"],
+      resources: [
+        this.formatArn({
+          service: "ssm",
+          resource: "parameter",
+          resourceName: `${config.envName}/${config.projectName}/outboundiq/*`,
+        }),
+      ],
+    });
+
+    // --- ANI lookup Lambda (Connect flow-invoke; 8s hard limit) ---
+    const aniLookup = new CampaignLambda(this, "AniLookup", {
+      config,
+      handlerName: "ani-lookup",
+      entry: path.join(HANDLER_ROOT, "ani-lookup", "handler.ts"),
+      projectRoot: WORKFLOW_ROOT,
+      depsLockFilePath: WORKFLOW_LOCKFILE,
+      timeout: Duration.seconds(8),
+      environment: {
+        SSM_PARAM_PREFIX: prefix,
+        OUTBOUNDIQ_API_KEY_SECRET_ID: apiKeySecret.secretArn,
+      },
+    });
+    apiKeySecret.grantRead(aniLookup.function);
+    aniLookup.function.addToRolePolicy(ssmReadPolicy);
+
+    // --- Post-call Lambda (EventBridge Connect contact events -> SQS) ---
+    const postCallFn = new CampaignLambda(this, "PostCallFn", {
+      config,
+      handlerName: "post-call",
+      entry: path.join(HANDLER_ROOT, "post-call", "handler.ts"),
+      projectRoot: WORKFLOW_ROOT,
+      depsLockFilePath: WORKFLOW_LOCKFILE,
+      timeout: Duration.seconds(30),
+      environment: {
+        SSM_PARAM_PREFIX: prefix,
+        POST_CALL_QUEUE_URL: postCall.queue.queueUrl,
+      },
+    });
+    postCall.queue.grantSendMessages(postCallFn.function);
+
+    // Amazon Connect publishes contact events to the account default event bus
+    // automatically (no integration/enablement step needed); delivery is
+    // "best effort" per AWS docs. Scope the rule to this instance's ARN so
+    // other Connect instances in the region cannot invoke post-call, and give
+    // the target a DLQ + capped retries so a delivered-but-failing event is not
+    // silently lost.
+    const connectInstanceArn = ssm.StringParameter.valueForStringParameter(
+      this,
+      ssmParamPath(config, "connect/instance-arn"),
+    );
+    const contactEventDlq = new sqs.Queue(this, "ContactEventDlq", {
+      queueName: resourceName(config, "connect-contact-event-dlq"),
+      retentionPeriod: Duration.days(14),
+      enforceSSL: true,
+    });
+
+    new events.Rule(this, "ContactDisconnectedRule", {
+      ruleName: resourceName(config, "connect-contact-disconnected"),
+      description: "Route Amazon Connect DISCONNECTED contact events to the post-call Lambda.",
+      eventPattern: {
+        source: ["aws.connect"],
+        detailType: ["Amazon Connect Contact Event"],
+        detail: { eventType: ["DISCONNECTED"], instanceArn: [connectInstanceArn] },
+      },
+      targets: [
+        new targets.LambdaFunction(postCallFn.function, {
+          deadLetterQueue: contactEventDlq,
+          retryAttempts: 2,
+          maxEventAge: Duration.hours(2),
+        }),
+      ],
+    });
+
+    // --- Reporting Lambda (SQS consumer -> OutboundIQ /dials) ---
+    const reporting = new CampaignLambda(this, "Reporting", {
+      config,
+      handlerName: "reporting",
+      entry: path.join(HANDLER_ROOT, "reporting", "handler.ts"),
+      projectRoot: WORKFLOW_ROOT,
+      depsLockFilePath: WORKFLOW_LOCKFILE,
+      timeout: Duration.seconds(30),
+      environment: {
+        SSM_PARAM_PREFIX: prefix,
+        OUTBOUNDIQ_API_KEY_SECRET_ID: apiKeySecret.secretArn,
+      },
+    });
+    apiKeySecret.grantRead(reporting.function);
+    reporting.function.addToRolePolicy(ssmReadPolicy);
+    reporting.function.addEventSource(
+      new SqsEventSource(postCall.queue, { batchSize: 10, reportBatchItemFailures: true }),
+    );
+
+    // --- Number-import Lambda (manual invoke; Connect ListPhoneNumbersV2 -> OutboundIQ ANIs) ---
+    // Resolve the Connect instance id (published by infra-connect) at deploy time.
+    const connectInstanceId = ssm.StringParameter.valueForStringParameter(
+      this,
+      ssmParamPath(config, "connect/instance-id"),
+    );
+    const numberImport = new CampaignLambda(this, "NumberImport", {
+      config,
+      componentName: NUMBER_IMPORT_COMPONENT,
+      handlerName: "number-import",
+      entry: path.join(NUMBER_IMPORT_HANDLER_ROOT, "number-import", "handler.ts"),
+      projectRoot: NUMBER_IMPORT_ROOT,
+      depsLockFilePath: NUMBER_IMPORT_LOCKFILE,
+      timeout: Duration.seconds(120),
+      environment: {
+        SSM_PARAM_PREFIX: prefix,
+        OUTBOUNDIQ_API_KEY_SECRET_ID: apiKeySecret.secretArn,
+        CONNECT_INSTANCE_ID: connectInstanceId,
+      },
+    });
+    apiKeySecret.grantRead(numberImport.function);
+    numberImport.function.addToRolePolicy(ssmReadPolicy);
+    // connect:ListPhoneNumbersV2 authorizes against a phone-number wildcard
+    // resource (not just the instance ARN), so grant it on all Connect resources
+    // in this account/region. connect:DescribeInstance is used to resolve the
+    // instance alias for OutboundIQ campaign names. Both are read-only.
+    numberImport.function.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ["connect:ListPhoneNumbersV2", "connect:DescribeInstance"],
+        resources: [this.formatArn({ service: "connect", resource: "*" })],
+      }),
+    );
+
+    // --- SSM outputs for downstream stacks ---
+    new ssm.StringParameter(this, "AniLookupArnParam", {
+      parameterName: ssmParamPath(config, "lambda/ani-lookup-arn"),
+      stringValue: aniLookup.function.functionArn,
+    });
+    new ssm.StringParameter(this, "PostCallArnParam", {
+      parameterName: ssmParamPath(config, "lambda/post-call-arn"),
+      stringValue: postCallFn.function.functionArn,
+    });
+    new ssm.StringParameter(this, "PostCallQueueUrlParam", {
+      parameterName: ssmParamPath(config, "sqs/post-call-url"),
+      stringValue: postCall.queue.queueUrl,
+    });
+    new ssm.StringParameter(this, "NumberImportArnParam", {
+      parameterName: ssmParamPath(config, "lambda/number-import-arn"),
+      stringValue: numberImport.function.functionArn,
+    });
+
+    // --- Alarms ---
+    const alarmTopic = new sns.Topic(this, "AlarmTopic", {
+      topicName: resourceName(config, "lambda-alarms"),
+    });
+    if (config.alarmSnsEmail) {
+      alarmTopic.addSubscription(new subscriptions.EmailSubscription(config.alarmSnsEmail));
+    }
+    const alarmAction = new cwActions.SnsAction(alarmTopic);
+
+    const lambdas = [
+      { name: "ani-lookup", fn: aniLookup },
+      { name: "post-call", fn: postCallFn },
+      { name: "reporting", fn: reporting },
+      { name: "number-import", fn: numberImport },
+    ];
+    for (const { name, fn } of lambdas) {
+      const alarm = fn.function
+        .metricErrors({ period: Duration.minutes(5), statistic: "Sum" })
+        .createAlarm(this, `${name}-errors`, {
+          alarmName: resourceName(config, `workflow-${name}-errors`),
+          threshold: 0,
+          evaluationPeriods: 1,
+          comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_THRESHOLD,
+          treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+        });
+      alarm.addAlarmAction(alarmAction);
+      alarm.addOkAction(alarmAction);
+    }
+
+    // ANI Lambda duration approaching the 8s Connect limit (80% = 6.4s).
+    const durationAlarm = aniLookup.function
+      .metricDuration({ period: Duration.minutes(5), statistic: "p99" })
+      .createAlarm(this, "ani-lookup-duration", {
+        alarmName: resourceName(config, "workflow-ani-lookup-duration"),
+        threshold: 6400,
+        evaluationPeriods: 1,
+        comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_THRESHOLD,
+        treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+      });
+    durationAlarm.addAlarmAction(alarmAction);
+
+    // DLQ depth > 0 means messages are failing all retries.
+    const dlqAlarm = postCall.deadLetterQueue
+      .metricApproximateNumberOfMessagesVisible({
+        period: Duration.minutes(5),
+        statistic: "Maximum",
+      })
+      .createAlarm(this, "post-call-dlq-depth", {
+        alarmName: resourceName(config, "post-call-dlq-depth"),
+        threshold: 0,
+        evaluationPeriods: 1,
+        comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_THRESHOLD,
+        treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+      });
+    dlqAlarm.addAlarmAction(alarmAction);
+
+    // Custom EMF metric alarms. Each handler emits these via the shared metrics
+    // helper; wire one alarm per handler/metric that the handler actually emits.
+    const emfAlarm = (
+      namespace: string,
+      component: string,
+      handler: string,
+      metricName: string,
+    ): void => {
+      const alarm = new cloudwatch.Metric({
+        namespace,
+        metricName,
+        dimensionsMap: { Environment: config.envName, Component: component, Handler: handler },
+        period: Duration.minutes(5),
+        statistic: "Sum",
+      }).createAlarm(this, `${handler}-${metricName}`, {
+        alarmName: resourceName(config, `workflow-${handler}-${metricName.toLowerCase()}`),
+        threshold: 0,
+        evaluationPeriods: 1,
+        comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_THRESHOLD,
+        treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+      });
+      alarm.addAlarmAction(alarmAction);
+    };
+
+    // ani-lookup (real-time /assignment): API timeout + auth failures.
+    for (const metricName of ["ApiTimeout", "AuthFailure"]) {
+      emfAlarm(METRIC_NAMESPACE, COMPONENT, "ani-lookup", metricName);
+    }
+    // reporting (post-call pipeline): auth failures + dropped poison messages.
+    for (const metricName of ["AuthFailure", "MalformedResponse"]) {
+      emfAlarm(METRIC_NAMESPACE, COMPONENT, "reporting", metricName);
+    }
+    // number-import (manual batch; OutboundIQ/NumberImport namespace): auth failures.
+    emfAlarm(
+      NUMBER_IMPORT_METRIC_NAMESPACE,
+      NUMBER_IMPORT_COMPONENT,
+      "number-import",
+      "AuthFailure",
+    );
+  }
+}

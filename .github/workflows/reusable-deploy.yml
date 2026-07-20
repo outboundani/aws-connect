@@ -1,0 +1,63 @@
+name: Reusable CDK deploy
+
+on:
+  workflow_call:
+    inputs:
+      component:
+        description: Component directory containing the CDK app to deploy.
+        required: true
+        type: string
+      environment:
+        description: Target environment (GitHub environment + CDK context).
+        required: false
+        default: dev
+        type: string
+      ref:
+        description: >-
+          Git ref/SHA to check out and deploy. Leave empty to use the ref that
+          triggered the caller. The deploy pipeline passes the exact commit CI
+          validated so a later push cannot deploy an unvalidated commit.
+        required: false
+        default: ""
+        type: string
+    # Repo/environment configuration variables consumed here:
+    #   vars.AWS_ROLE_ARN  - the infra-cicd deploy role ARN (required)
+    #   vars.AWS_REGION    - target region (optional, defaults to us-east-1)
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  deploy:
+    name: Deploy ${{ inputs.component }}
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: ${{ inputs.component }}/package-lock.json
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
+      - name: Install outbound-campaign runtime deps (for infra-lambdas)
+        if: inputs.component == 'infra-lambdas'
+        working-directory: workflow-outbound-campaign
+        run: npm ci
+      - name: Install number-import runtime deps (for infra-lambdas)
+        if: inputs.component == 'infra-lambdas'
+        working-directory: workflow-outboundiq-number-import
+        run: npm ci
+      - name: Install
+        working-directory: ${{ inputs.component }}
+        run: npm ci
+      - name: CDK deploy
+        working-directory: ${{ inputs.component }}
+        run: npx cdk deploy --all --require-approval never --context environment=${{ inputs.environment }}

@@ -1,0 +1,121 @@
+name: Deploy (dev)
+
+# Automatic deploys are gated on CI: this workflow runs only after the "CI"
+# workflow completes on `main`, and proceeds only when that run succeeded.
+# `workflow_dispatch` remains available for manual, full-stack deploys.
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: deploy-dev
+  cancel-in-progress: false
+
+jobs:
+  changes:
+    name: Detect changed components
+    runs-on: ubuntu-latest
+    outputs:
+      components: ${{ steps.detect.outputs.components }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # For workflow_run, check out the exact commit CI validated.
+          ref: ${{ github.event.workflow_run.head_sha || github.ref }}
+          fetch-depth: 2
+      # dorny/paths-filter only supports push/pull_request events, so on the
+      # workflow_run trigger we detect changes deterministically by diffing the
+      # CI-validated commit against its parent. Manual dispatch deploys all
+      # stacks (full-stack escape hatch). Keys/fan-in mirror ci.yml.
+      - name: Detect changed components
+        id: detect
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # Automatic deploys proceed only when the gating CI run succeeded.
+          if [ "${{ github.event_name }}" = "workflow_run" ] && \
+             [ "${{ github.event.workflow_run.conclusion }}" != "success" ]; then
+            echo "Gating CI run concluded '${{ github.event.workflow_run.conclusion }}'; nothing to deploy."
+            echo 'components=[]' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Manual dispatch: deploy every stack in dependency order.
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo 'components=["infra-connect","infra-connect-admin","infra-lambdas","infra-campaign"]' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          changed="$(git diff --name-only HEAD~1 HEAD 2>/dev/null || git diff --name-only HEAD)"
+          echo "Changed files:"
+          echo "$changed"
+
+          comps=()
+          add() { case " ${comps[*]:-} " in *" $1 "*) ;; *) comps+=("$1");; esac; }
+          while IFS= read -r f; do
+            [ -z "$f" ] && continue
+            case "$f" in
+              infra-connect/*) add infra-connect;;
+              infra-connect-admin/*) add infra-connect-admin;;
+              infra-campaign/*) add infra-campaign;;
+              infra-lambdas/*) add infra-lambdas;;
+              # Bundled workflow handler code redeploys via infra-lambdas.
+              workflow-outbound-campaign/*|workflow-outboundiq-number-import/*) add infra-lambdas;;
+            esac
+          done <<< "$changed"
+
+          json="["
+          first=1
+          for c in "${comps[@]:-}"; do
+            [ -z "$c" ] && continue
+            if [ $first -eq 1 ]; then json="$json\"$c\""; first=0; else json="$json,\"$c\""; fi
+          done
+          json="$json]"
+          echo "Components to deploy: $json"
+          echo "components=$json" >> "$GITHUB_OUTPUT"
+
+  # Deployed in dependency order. Each job runs only if its component changed;
+  # `!cancelled()` lets a job run even when an upstream job was skipped.
+  connect:
+    needs: changes
+    if: ${{ !cancelled() && contains(fromJSON(needs.changes.outputs.components), 'infra-connect') }}
+    uses: ./.github/workflows/reusable-deploy.yml
+    with:
+      component: infra-connect
+      ref: ${{ github.event.workflow_run.head_sha }}
+    secrets: inherit
+
+  connect-admin:
+    needs: [changes, connect]
+    if: ${{ !cancelled() && contains(fromJSON(needs.changes.outputs.components), 'infra-connect-admin') }}
+    uses: ./.github/workflows/reusable-deploy.yml
+    with:
+      component: infra-connect-admin
+      ref: ${{ github.event.workflow_run.head_sha }}
+    secrets: inherit
+
+  lambdas:
+    needs: [changes, connect-admin]
+    if: ${{ !cancelled() && contains(fromJSON(needs.changes.outputs.components), 'infra-lambdas') }}
+    uses: ./.github/workflows/reusable-deploy.yml
+    with:
+      component: infra-lambdas
+      ref: ${{ github.event.workflow_run.head_sha }}
+    secrets: inherit
+
+  campaign:
+    needs: [changes, lambdas]
+    if: ${{ !cancelled() && contains(fromJSON(needs.changes.outputs.components), 'infra-campaign') }}
+    uses: ./.github/workflows/reusable-deploy.yml
+    with:
+      component: infra-campaign
+      ref: ${{ github.event.workflow_run.head_sha }}
+    secrets: inherit

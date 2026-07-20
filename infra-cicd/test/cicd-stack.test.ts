@@ -1,0 +1,63 @@
+import { App, Tags } from "aws-cdk-lib";
+import { Template, Match } from "aws-cdk-lib/assertions";
+import { CicdStack } from "../lib/stacks/cicd-stack";
+import { getCicdSettings } from "../lib/config/settings";
+
+function synth(context: Record<string, unknown> = {}): Template {
+  const app = new App({ context });
+  Tags.of(app).add("aws-apn-id", "pc:4clxv3gtkl5hkeppjsamdk6ee");
+  const settings = getCicdSettings(app);
+  const stack = new CicdStack(app, "test-cicd", {
+    settings,
+    env: { account: "111111111111", region: "us-east-1" },
+  });
+  return Template.fromStack(stack);
+}
+
+describe("CicdStack", () => {
+  it("creates the GitHub OIDC provider by default", () => {
+    const template = synth();
+    template.hasResourceProperties("Custom::AWSCDKOpenIdConnectProvider", {
+      Url: "https://token.actions.githubusercontent.com",
+      ClientIDList: ["sts.amazonaws.com"],
+    });
+  });
+
+  it("creates a deploy role scoped to the configured repo via OIDC sub", () => {
+    const template = synth({ githubOrg: "acme", githubRepo: "connect-poc" });
+    template.hasResourceProperties("AWS::IAM::Role", {
+      RoleName: "dev-connect-poc-github-actions",
+      AssumeRolePolicyDocument: {
+        Statement: Match.arrayWith([
+          Match.objectLike({
+            Condition: {
+              StringEquals: { "token.actions.githubusercontent.com:aud": "sts.amazonaws.com" },
+              StringLike: {
+                "token.actions.githubusercontent.com:sub": "repo:acme/connect-poc:*",
+              },
+            },
+          }),
+        ]),
+      },
+    });
+  });
+
+  it("grants only sts:AssumeRole on the CDK bootstrap roles for deploys", () => {
+    const template = synth();
+    template.hasResourceProperties("AWS::IAM::Policy", {
+      PolicyDocument: {
+        Statement: Match.arrayWith([
+          Match.objectLike({
+            Action: "sts:AssumeRole",
+            Resource: "arn:aws:iam::111111111111:role/cdk-*",
+          }),
+        ]),
+      },
+    });
+  });
+
+  it("can reuse an existing OIDC provider", () => {
+    const template = synth({ createOidcProvider: "false" });
+    template.resourceCountIs("Custom::AWSCDKOpenIdConnectProvider", 0);
+  });
+});

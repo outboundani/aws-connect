@@ -1,1 +1,113 @@
-# aws-connect
+## Original brief
+
+> This is an AWS Connect project. It consists of a single provisioned Connect
+> instance configured with an outbound campaign module. The campaign consists of a
+> single queue, one sample contact list, and one campaign flow configured to invoke
+> a whisper flow. The whisper flow receives contact context and calls a custom Typescript
+> Lambda that does a OutboundIQ ANI JSON API call for the contact location and returns the
+> preferred outbound call number ot use. CloudWatch logs API timeouts > 3s, malformed responses,
+> authentication failures, and success metrics. The flow sets the outbound ANI to
+> the returned phone number from the API response, with a Default fallback on Lambda error. CloudWatch logs Lambda timeouts >
+> 8s. During the call the flow says hello and disconnects. After the
+> call a post-call Lambda captures the disposition, maps it to a custom schema, and
+> enqueues it on a post-call SQS (with a DLQ after 3 retries, retained 2 weeks). A
+> reporting Lambda consumes the queue and posts to the OutboundIQ reporting API, with CloudWatch
+> logging processing errors, API issues, and success metrics.
+> OutboundIQ documentation is available at https://docs.outboundiq.cloud/reference/assignment
+> Experimental Amazon Connect CDK Constructs available at https://github.com/aws-samples/sample-cdk-constructs-for-amazon-connect
+
+## Components (monorepo)
+
+Each `infra-*` folder is a self-contained, independently deployable CDK app.
+
+| Component | Purpose |
+|-----------|---------|
+| [`infra-cicd`](infra-cicd/) | One-time GitHub OIDC provider + scoped deploy role (manual bootstrap) |
+| [`infra-connect`](infra-connect/) | Amazon Connect instance (outbound enabled) |
+| [`infra-connect-admin`](infra-connect-admin/) | Hours, queue, routing profile, security profile, sample agent |
+| [`infra-lambdas`](infra-lambdas/) | IaC for the Typescript Lambdas: SQS + DLQ, secrets, EventBridge, alarms (packages both runtime components) |
+| [`infra-campaign`](infra-campaign/) | Contact flows, contact-list bucket, outbound campaign |
+| [`workflow-outbound-campaign`](workflow-outbound-campaign/) | Typescript Lambda runtime code: ANI lookup / post-call / reporting handlers + shared `common/` |
+| [`workflow-outboundiq-number-import`](workflow-outboundiq-number-import/) | Typescript Lambda runtime code: manual-invoke number import (Connect claimed numbers -> OutboundIQ campaigns + ANIs) |
+
+## Stack / SSM dependency graph
+
+Cross-stack values are shared via SSM Parameter Store (no hard CloudFormation
+exports), keeping components independently deployable.
+
+```mermaid
+flowchart LR
+    cicd[infra-cicd] -. bootstrap .-> all[all deploys]
+    connect[infra-connect] -->|instance-arn, ANI| admin[infra-connect-admin]
+    connect -->|instance-arn| campaign[infra-campaign]
+    connect -->|"instance-id, instance-arn"| lambdas[infra-lambdas]
+    admin -->|queue-arn| campaign
+    lambdas -->|ani-lookup-arn| campaign
+    campaignwf[workflow-outbound-campaign] -. bundled .-> lambdas
+    importwf[workflow-outboundiq-number-import] -. bundled .-> lambdas
+```
+
+Deploy order: `infra-cicd` (once) -> `infra-connect` -> `infra-connect-admin` +
+`infra-lambdas` -> `infra-campaign`.
+
+## CI/CD
+
+- [`.github/workflows/ci.yml`](.github/workflows/ci.yml): on PR/push, detects changed
+  components (`dorny/paths-filter`) and runs typecheck + lint + `format:check` + test (and
+  `cdk synth` for the CDK apps) only for those.
+- [`.github/workflows/deploy-dev.yml`](.github/workflows/deploy-dev.yml): runs after the
+  `CI` workflow completes on `main` and only if it succeeded (gated via `workflow_run`), or
+  on manual dispatch (which deploys the full stack). It assumes the OIDC role and deploys
+  changed components in dependency order via [`reusable-deploy.yml`](.github/workflows/reusable-deploy.yml).
+  Configure branch protection to require the `CI gate` check so unreviewed/failing code
+  cannot land on `main` and trigger a deploy.
+- After deploying `infra-cicd`, set the `AWS_ROLE_ARN` (and optional `AWS_REGION`)
+  variable on the GitHub `dev` environment to the emitted deploy-role ARN.
+
+## Runtime configuration (no redeploy)
+
+The OutboundIQ integration is configured at runtime via SSM Parameter Store, so the
+endpoint can be repointed without redeploying the Lambdas:
+
+| Parameter | Default | Purpose |
+|-----------|---------|---------|
+| `/dev/connect-poc/outboundiq/api-base-url` | `https://api.outboundiq.cloud` | API base URL (change to a dev endpoint here) |
+
+The API key lives in Secrets Manager (`dev-connect-poc-outboundiq-api-key`, seeded
+`CHANGE_ME`). The Lambdas cache SSM/secret reads for ~60s, so changes take effect
+within the cache TTL.
+
+## Prerequisites
+
+- Node.js 20+ and npm
+- AWS account (**TBD** — resolves from your CLI credentials; see each app's `lib/config/environments.ts`)
+- CDK-bootstrapped account/region (`npx cdk bootstrap`)
+
+## Local development
+
+```bash
+# per component
+cd <component> && npm install && npm run typecheck && npm run lint && npm test
+
+# or, with the root task runner (POSIX make; Linux/macOS/Git Bash/WSL)
+make install
+make ci        # typecheck + lint + test across all components
+make deploy    # cdk deploy the infra apps in dependency order (ENV=dev)
+```
+
+> On native Windows PowerShell, run the per-component `npm` commands (make is not
+> required).
+
+## Manual steps (not covered by IaC)
+
+These require the AWS console / CLI and are POC-scoped to `dev`:
+
+1. **Bootstrap CI/CD** (once): deploy `infra-cicd` with your GitHub org/repo, then set
+   the `AWS_ROLE_ARN` GitHub environment variable.
+2. **Populate the API key**: `aws secretsmanager put-secret-value --secret-id dev-connect-poc-outboundiq-api-key --secret-string '<key>'`.
+3. **Claim a phone number** in the Connect console and set `/dev/connect-poc/connect/source-phone-number`.
+4. **Set the default fallback ANI**: `/dev/connect-poc/connect/default-ani`.
+5. **Onboard the instance to outbound campaigns** (Connect console) before deploying `infra-campaign`.
+6. **Load contacts** into the campaign (console/API); the S3 sample list is illustrative.
+
+See each component's README for details.
