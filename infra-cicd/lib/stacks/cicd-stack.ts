@@ -37,10 +37,10 @@ export class CicdStack extends Stack {
     // immutable owner/repo IDs in the OIDC `sub` claim
     // (`repo:<org>@<orgId>/<repo>@<repoId>:...`, enforced for repos created or
     // renamed after 2026-07-15). Accept both the legacy and immutable formats
-    // so deploys keep working through the transition. Supplying githubOrgId /
-    // githubRepoId pins the immutable match to exact IDs; otherwise it falls
-    // back to an `@*` wildcard. Tighten `:*` to a specific branch
-    // (e.g. :ref:refs/heads/main) for stricter environments.
+    // so deploys keep working through the transition. githubOrgId /
+    // githubRepoId pin the immutable match to exact IDs (defaulted for this
+    // repo); without them it falls back to an `@*` wildcard. Tighten `:*` to a
+    // specific branch (e.g. :ref:refs/heads/main) for stricter environments.
     const legacySub = `repo:${githubOrg}/${githubRepo}:*`;
     const immutableSub =
       githubOrgId && githubRepoId
@@ -84,7 +84,7 @@ export class CicdStack extends Stack {
 
     new CfnOutput(this, "DeployRoleArn", {
       value: deployRole.roleArn,
-      description: "Set this as the AWS_ROLE_ARN variable in the GitHub dev environment.",
+      description: "Set this as the repository-level AWS_ROLE_ARN variable in GitHub.",
     });
   }
 }

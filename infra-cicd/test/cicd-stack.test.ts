@@ -23,8 +23,8 @@ describe("CicdStack", () => {
     });
   });
 
-  it("trusts both the legacy and immutable OIDC sub formats", () => {
-    const template = synth({ githubOrg: "acme", githubRepo: "connect-poc" });
+  it("defaults to this repository's legacy and pinned immutable subs", () => {
+    const template = synth();
     template.hasResourceProperties("AWS::IAM::Role", {
       RoleName: "dev-connect-poc-github-actions",
       AssumeRolePolicyDocument: {
@@ -32,6 +32,33 @@ describe("CicdStack", () => {
           Match.objectLike({
             Condition: {
               StringEquals: { "token.actions.githubusercontent.com:aud": "sts.amazonaws.com" },
+              StringLike: {
+                "token.actions.githubusercontent.com:sub": [
+                  "repo:outboundani/aws-connect:*",
+                  "repo:outboundani@136712470/aws-connect@1303500304:*",
+                ],
+              },
+            },
+          }),
+        ]),
+      },
+    });
+  });
+
+  it("falls back to the @* wildcard when the immutable IDs are unknown", () => {
+    // Empty strings survive the `??` chain and are falsy at the pin check, which
+    // is how a caller opts out of the defaulted IDs.
+    const template = synth({
+      githubOrg: "acme",
+      githubRepo: "connect-poc",
+      githubOrgId: "",
+      githubRepoId: "",
+    });
+    template.hasResourceProperties("AWS::IAM::Role", {
+      AssumeRolePolicyDocument: {
+        Statement: Match.arrayWith([
+          Match.objectLike({
+            Condition: {
               StringLike: {
                 "token.actions.githubusercontent.com:sub": [
                   "repo:acme/connect-poc:*",

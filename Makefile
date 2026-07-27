@@ -23,7 +23,7 @@ help:
 	@echo "  format-check - prettier --check in every component"
 	@echo "  ci           - typecheck + lint + format-check + test in every component"
 	@echo "  format       - prettier --write in every component"
-	@echo "  bootstrap  - deploy infra-cicd (one-time; set githubOrg/githubRepo)"
+	@echo "  bootstrap  - deploy infra-cicd (one-time; org/repo default to this repo)"
 	@echo "  deploy     - cdk deploy the infra apps in dependency order (ENV=$(ENV))"
 	@echo "  clean      - remove node_modules, dist, cdk.out, coverage"
 

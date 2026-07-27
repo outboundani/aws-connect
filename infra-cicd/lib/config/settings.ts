@@ -1,10 +1,11 @@
 import { Construct } from "constructs";
 
 export interface CicdSettings {
+  /** Prefix for AWS resource names. Unrelated to the GitHub repository name. */
   projectName: string;
-  /** GitHub org/user that owns the repo (TBD placeholder — override via context/env). */
+  /** GitHub org/user that owns the repo. */
   githubOrg: string;
-  /** GitHub repository name (TBD placeholder — override via context/env). */
+  /** GitHub repository name. */
   githubRepo: string;
   /**
    * Immutable GitHub org/user ID for the new OIDC subject-claim format
@@ -19,26 +20,29 @@ export interface CicdSettings {
 }
 
 /**
- * Resolves CI/CD settings from CDK context or environment variables, with
- * clearly-marked placeholders that are easy to update:
+ * Resolves CI/CD settings from CDK context or environment variables, defaulting
+ * to this repository and its immutable OIDC subject-claim IDs.
  *
- *   cdk deploy -c githubOrg=my-org -c githubRepo=connect-poc
- *   GITHUB_ORG=my-org GITHUB_REPO=connect-poc cdk deploy
+ * Deploying for a different repository requires overriding the IDs as well —
+ * pairing another org/repo with these IDs yields a subject that matches nothing:
  *
- * Optionally pin the immutable OIDC subject-claim IDs:
+ *   cdk deploy -c githubOrg=other-org -c githubRepo=other-repo \
+ *     -c githubOrgId=123456 -c githubRepoId=456789
+ *   GITHUB_ORG=other-org GITHUB_REPO=other-repo \
+ *     GITHUB_ORG_ID=123456 GITHUB_REPO_ID=456789 cdk deploy
  *
- *   cdk deploy -c githubOrgId=123456 -c githubRepoId=456789
- *   GITHUB_ORG_ID=123456 GITHUB_REPO_ID=456789 cdk deploy
+ * When those IDs are unknown, pass empty strings (`-c githubOrgId=`) to fall
+ * back to the `@*` wildcard for the immutable segment.
  */
 export function getCicdSettings(scope: Construct): CicdSettings {
   const ctx = (key: string): string | undefined =>
     scope.node.tryGetContext(key) as string | undefined;
   return {
     projectName: "connect-poc",
-    githubOrg: ctx("githubOrg") ?? process.env.GITHUB_ORG ?? "my-org",
-    githubRepo: ctx("githubRepo") ?? process.env.GITHUB_REPO ?? "connect-poc",
-    githubOrgId: ctx("githubOrgId") ?? process.env.GITHUB_ORG_ID,
-    githubRepoId: ctx("githubRepoId") ?? process.env.GITHUB_REPO_ID,
+    githubOrg: ctx("githubOrg") ?? process.env.GITHUB_ORG ?? "outboundani",
+    githubRepo: ctx("githubRepo") ?? process.env.GITHUB_REPO ?? "aws-connect",
+    githubOrgId: ctx("githubOrgId") ?? process.env.GITHUB_ORG_ID ?? "136712470",
+    githubRepoId: ctx("githubRepoId") ?? process.env.GITHUB_REPO_ID ?? "1303500304",
     createOidcProvider:
       (ctx("createOidcProvider") ?? process.env.CREATE_OIDC_PROVIDER ?? "true") !== "false",
   };

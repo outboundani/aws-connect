@@ -15,11 +15,16 @@ parameter. Read the redeploy caveat there before setting manual values.
 
 ## 1. One-time CI/CD bootstrap
 
-1. Deploy `infra-cicd` with your GitHub org/repo:
-   `cd infra-cicd && npx cdk deploy -c githubOrg=<org> -c githubRepo=<repo> --require-approval never`.
-2. Set the `AWS_ROLE_ARN` (and optional `AWS_REGION`) variable on the GitHub
-   `dev` environment to the emitted `DeployRoleArn`.
-3. In GitHub repo settings, configure branch protection on `main` to require the
+1. Deploy `infra-cicd`: `cd infra-cicd && npx cdk deploy --require-approval never`.
+   GitHub org/repo and the immutable OIDC subject IDs default to this repository;
+   see the [infra-cicd README](../infra-cicd/README.md) to deploy for another repo.
+2. Set the **repository-level** `AWS_ROLE_ARN` (and optional `AWS_REGION`) GitHub
+   Actions variable to the emitted `DeployRoleArn`. Environment-scoped variables
+   override repository-level ones, so keep these at the repo level unless you add
+   non-dev environments.
+3. Run the **Validate OIDC Connection** workflow (`workflow_dispatch`) and confirm
+   it passes before deploying any stacks.
+4. In GitHub repo settings, configure branch protection on `main` to require the
    **`CI gate`** status check (not the dynamic `Build` matrix jobs). The deploy
    pipeline runs only after `CI` succeeds on `main` (`workflow_run` gate), so a
    required, passing CI gate is what prevents broken code from deploying.

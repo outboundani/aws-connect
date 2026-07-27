@@ -61,8 +61,12 @@ Deploy order: `infra-cicd` (once) -> `infra-connect` -> `infra-connect-admin` +
   changed components in dependency order via [`reusable-deploy.yml`](.github/workflows/reusable-deploy.yml).
   Configure branch protection to require the `CI gate` check so unreviewed/failing code
   cannot land on `main` and trigger a deploy.
+- [`.github/workflows/validate-oidc.yml`](.github/workflows/validate-oidc.yml): manual
+  (`workflow_dispatch`) check that GitHub can assume the deploy role via OIDC. Run it after
+  the `infra-cicd` bootstrap, before deploying stacks.
 - After deploying `infra-cicd`, set the `AWS_ROLE_ARN` (and optional `AWS_REGION`)
-  variable on the GitHub `dev` environment to the emitted deploy-role ARN.
+  **repository-level** variable to the emitted deploy-role ARN. Environment-scoped
+  variables override repository-level ones if you later add non-dev environments.
 
 ## Runtime configuration (no redeploy)
 
@@ -102,8 +106,9 @@ make deploy    # cdk deploy the infra apps in dependency order (ENV=dev)
 
 These require the AWS console / CLI and are POC-scoped to `dev`:
 
-1. **Bootstrap CI/CD** (once): deploy `infra-cicd` with your GitHub org/repo, then set
-   the `AWS_ROLE_ARN` GitHub environment variable.
+1. **Bootstrap CI/CD** (once): deploy `infra-cicd`, then set the repository-level
+   `AWS_ROLE_ARN` GitHub Actions variable and run the **Validate OIDC Connection**
+   workflow.
 2. **Populate the API key**: `aws secretsmanager put-secret-value --secret-id dev-connect-poc-outboundiq-api-key --secret-string '<key>'`.
 3. **Claim a phone number** in the Connect console and set `/dev/connect-poc/connect/source-phone-number`.
 4. **Set the default fallback ANI**: `/dev/connect-poc/connect/default-ani`.

@@ -20,7 +20,9 @@ on:
         required: false
         default: ""
         type: string
-    # Repo/environment configuration variables consumed here:
+    # Configuration variables consumed here. Both are set at the repository
+    # level; an environment-scoped variable of the same name takes precedence,
+    # which is how a future non-dev environment would target another account.
     #   vars.AWS_ROLE_ARN  - the infra-cicd deploy role ARN (required)
     #   vars.AWS_REGION    - target region (optional, defaults to us-east-1)
 
