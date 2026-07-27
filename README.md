@@ -47,8 +47,9 @@ flowchart LR
     importwf[workflow-outboundiq-number-import] -. bundled .-> lambdas
 ```
 
-Deploy order: `infra-cicd` (once) -> `infra-connect` -> `infra-connect-admin` +
-`infra-lambdas` -> `infra-campaign`.
+Deploy order: `infra-cicd` (once) -> `infra-connect` -> `infra-connect-admin` ->
+`infra-lambdas` -> `infra-campaign`. The pipeline deploys these strictly in sequence
+and stops the chain if one fails.
 
 ## CI/CD
 
@@ -64,9 +65,16 @@ Deploy order: `infra-cicd` (once) -> `infra-connect` -> `infra-connect-admin` +
 - [`.github/workflows/validate-oidc.yml`](.github/workflows/validate-oidc.yml): manual
   (`workflow_dispatch`) check that GitHub can assume the deploy role via OIDC. Run it after
   the `infra-cicd` bootstrap, before deploying stacks.
-- After deploying `infra-cicd`, set the `AWS_ROLE_ARN` (and optional `AWS_REGION`)
-  **repository-level** variable to the emitted deploy-role ARN. Environment-scoped
-  variables override repository-level ones if you later add non-dev environments.
+- After deploying `infra-cicd`, set the `AWS_ROLE_ARN` (and optional `AWS_REGION`,
+  `ALARM_SNS_EMAIL`) **repository-level** variable to the emitted deploy-role ARN.
+  Environment-scoped variables override repository-level ones if you later add non-dev
+  environments.
+
+Deploys are designed to stay green with no manual AWS configuration in place: the
+instance is onboarded to outbound campaigns automatically, and while the outbound number
+is unclaimed `infra-campaign` omits the campaign's source number and the whisper flow's
+fallback caller-ID action. Missing configuration surfaces at call time, not deploy time.
+See the [deployment runbook](docs/deployment-runbook.md).
 
 ## Runtime configuration (no redeploy)
 
@@ -95,7 +103,7 @@ cd <component> && npm install && npm run typecheck && npm run lint && npm test
 
 # or, with the root task runner (POSIX make; Linux/macOS/Git Bash/WSL)
 make install
-make ci        # typecheck + lint + test across all components
+make ci        # typecheck + lint + format-check + test across all components
 make deploy    # cdk deploy the infra apps in dependency order (ENV=dev)
 ```
 

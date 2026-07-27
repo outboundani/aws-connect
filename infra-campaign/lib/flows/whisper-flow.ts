@@ -8,13 +8,20 @@
  * NOTE: Amazon Connect flow-language action `Type`/`Parameters` schemas evolve;
  * these are modeled on console exports. Before a production deploy, validate by
  * exporting an equivalent flow from the Connect console and diffing. The flow
- * will not deploy until the instance is onboarded to outbound campaigns.
+ * requires the instance to be onboarded to outbound campaigns, which
+ * `infra-connect` does at deploy time.
  */
 export interface WhisperFlowTokens {
   /** ARN of the OutboundIQ ANI-lookup Lambda. */
   aniLookupArn: string;
-  /** Default fallback ANI (E.164) applied when the lookup does not assign one. */
-  defaultAni: string;
+  /**
+   * Default fallback ANI (E.164) applied when the lookup does not assign one.
+   * Omit while the operator has not claimed a number yet: the fallback
+   * `UpdateContactCallerId` action is then left out of the flow entirely rather
+   * than published with a non-E.164 placeholder, so the flow always deploys.
+   * Connect then uses the outbound caller ID of the queue behind the flow.
+   */
+  defaultAni?: string;
 }
 
 const IDS = {
@@ -28,6 +35,9 @@ const IDS = {
 } as const;
 
 export function buildWhisperFlowContent(tokens: WhisperFlowTokens): string {
+  // Where the "lookup did not assign an ANI" paths go. With no default ANI
+  // configured there is nothing to set, so they skip straight to the greeting.
+  const fallback = tokens.defaultAni === undefined ? IDS.sayHello : IDS.setDefaultCallerId;
   const flow = {
     Version: "2019-10-30",
     StartAction: IDS.logging,
@@ -55,7 +65,7 @@ export function buildWhisperFlowContent(tokens: WhisperFlowTokens): string {
         },
         Transitions: {
           NextAction: IDS.compareStatus,
-          Errors: [{ NextAction: IDS.setDefaultCallerId, ErrorType: "NoMatchingError" }],
+          Errors: [{ NextAction: fallback, ErrorType: "NoMatchingError" }],
         },
       },
       {
@@ -63,14 +73,14 @@ export function buildWhisperFlowContent(tokens: WhisperFlowTokens): string {
         Type: "Compare",
         Parameters: { ComparisonValue: "$.External.status" },
         Transitions: {
-          NextAction: IDS.setDefaultCallerId,
+          NextAction: fallback,
           Conditions: [
             {
               NextAction: IDS.setAssignedCallerId,
               Condition: { Operator: "Equals", Operands: ["assigned"] },
             },
           ],
-          Errors: [{ NextAction: IDS.setDefaultCallerId, ErrorType: "NoMatchingCondition" }],
+          Errors: [{ NextAction: fallback, ErrorType: "NoMatchingCondition" }],
         },
       },
       {
@@ -79,18 +89,22 @@ export function buildWhisperFlowContent(tokens: WhisperFlowTokens): string {
         Parameters: { CallerId: { Number: "$.External.outbound_ani" } },
         Transitions: {
           NextAction: IDS.sayHello,
-          Errors: [{ NextAction: IDS.setDefaultCallerId, ErrorType: "NoMatchingError" }],
+          Errors: [{ NextAction: fallback, ErrorType: "NoMatchingError" }],
         },
       },
-      {
-        Identifier: IDS.setDefaultCallerId,
-        Type: "UpdateContactCallerId",
-        Parameters: { CallerId: { Number: tokens.defaultAni } },
-        Transitions: {
-          NextAction: IDS.sayHello,
-          Errors: [{ NextAction: IDS.sayHello, ErrorType: "NoMatchingError" }],
-        },
-      },
+      ...(tokens.defaultAni === undefined
+        ? []
+        : [
+            {
+              Identifier: IDS.setDefaultCallerId,
+              Type: "UpdateContactCallerId",
+              Parameters: { CallerId: { Number: tokens.defaultAni } },
+              Transitions: {
+                NextAction: IDS.sayHello,
+                Errors: [{ NextAction: IDS.sayHello, ErrorType: "NoMatchingError" }],
+              },
+            },
+          ]),
       {
         Identifier: IDS.sayHello,
         Type: "MessageParticipant",

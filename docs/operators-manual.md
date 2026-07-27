@@ -105,13 +105,20 @@ ARN is missing, `ani-lookup` omits it and the API key's default campaign applies
 These are the only parameters an operator must set by hand. Everything else is
 populated automatically at deploy.
 
-Set them AFTER the owning stack's final deploy (see the redeploy caveat) and,
-for the Connect values, BEFORE deploying `infra-campaign` (which reads them).
+Neither one blocks a deploy. While `connect/source-phone-number` is `TBD`,
+`infra-campaign` creates the campaign with no source phone number and publishes the
+whisper flow without its fallback caller-ID action, so calls fall back to the
+outbound caller ID of the queue behind the flow instead of the stack failing to
+deploy. Set them whenever the number is claimed.
 
 1. `connect/source-phone-number` — the claimed outbound source phone number in
    E.164 (owned by `infra-connect`).
 2. `connect/default-ani` — the fallback outbound ANI in E.164, used when the
    OutboundIQ lookup fails (owned by `infra-connect`).
+
+Both are read at deploy time, so after setting them run the **Deploy (dev)**
+workflow via `workflow_dispatch` to apply them. Mind the redeploy caveat above: a
+later `infra-connect` deploy resets them to `TBD`.
 
 Optionally override:
 

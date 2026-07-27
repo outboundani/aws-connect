@@ -30,6 +30,10 @@ const configs: Record<string, EnvironmentConfig> = {
     logRetentionDays: 7,
     lambdaMemoryMb: 256,
     enableXray: true,
+    // Set to create the alarm subscription at deploy time instead of running
+    // `aws sns subscribe` by hand. The pipeline passes the ALARM_SNS_EMAIL
+    // repository variable; leaving it unset only means no subscriber.
+    alarmSnsEmail: process.env.ALARM_SNS_EMAIL || undefined,
   },
 };
 

@@ -82,40 +82,43 @@ jobs:
           echo "Components to deploy: $json"
           echo "components=$json" >> "$GITHUB_OUTPUT"
 
-  # Deployed in dependency order. Each job runs only if its component changed;
-  # `!cancelled()` lets a job run even when an upstream job was skipped.
+  # Deployed in dependency order. Each job runs only if its component changed.
+  # A status-check function in a job `if` replaces the default `success()` gate,
+  # so both are needed: `!failure()` stops the chain when an upstream deploy
+  # failed, `!cancelled()` still lets a job run when an upstream job was skipped
+  # (the common case, since only changed components deploy).
   connect:
     needs: changes
-    if: ${{ !cancelled() && contains(fromJSON(needs.changes.outputs.components), 'infra-connect') }}
+    if: ${{ !failure() && !cancelled() && contains(fromJSON(needs.changes.outputs.components), 'infra-connect') }}
     uses: ./.github/workflows/reusable-deploy.yml
     with:
       component: infra-connect
-      ref: ${{ github.event.workflow_run.head_sha }}
+      ref: ${{ github.event.workflow_run.head_sha || github.ref }}
     secrets: inherit
 
   connect-admin:
     needs: [changes, connect]
-    if: ${{ !cancelled() && contains(fromJSON(needs.changes.outputs.components), 'infra-connect-admin') }}
+    if: ${{ !failure() && !cancelled() && contains(fromJSON(needs.changes.outputs.components), 'infra-connect-admin') }}
     uses: ./.github/workflows/reusable-deploy.yml
     with:
       component: infra-connect-admin
-      ref: ${{ github.event.workflow_run.head_sha }}
+      ref: ${{ github.event.workflow_run.head_sha || github.ref }}
     secrets: inherit
 
   lambdas:
     needs: [changes, connect-admin]
-    if: ${{ !cancelled() && contains(fromJSON(needs.changes.outputs.components), 'infra-lambdas') }}
+    if: ${{ !failure() && !cancelled() && contains(fromJSON(needs.changes.outputs.components), 'infra-lambdas') }}
     uses: ./.github/workflows/reusable-deploy.yml
     with:
       component: infra-lambdas
-      ref: ${{ github.event.workflow_run.head_sha }}
+      ref: ${{ github.event.workflow_run.head_sha || github.ref }}
     secrets: inherit
 
   campaign:
     needs: [changes, lambdas]
-    if: ${{ !cancelled() && contains(fromJSON(needs.changes.outputs.components), 'infra-campaign') }}
+    if: ${{ !failure() && !cancelled() && contains(fromJSON(needs.changes.outputs.components), 'infra-campaign') }}
     uses: ./.github/workflows/reusable-deploy.yml
     with:
       component: infra-campaign
-      ref: ${{ github.event.workflow_run.head_sha }}
+      ref: ${{ github.event.workflow_run.head_sha || github.ref }}
     secrets: inherit

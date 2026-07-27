@@ -16,6 +16,31 @@ beforeAll(() => {
   template = synth();
 });
 
+/** Identifier of the whisper flow's fallback `UpdateContactCallerId` action. */
+const DEFAULT_CALLER_ID_ACTION_ID = "00000000-0000-4000-8000-000000000005";
+
+/**
+ * The whisper flow's Content is an `Fn::If` over two pre-rendered variants, one
+ * for the unclaimed placeholder and one for a real ANI. Returns both, serialized.
+ */
+function whisperFlowVariants(): { unset: string; set: string } {
+  const flows = template.findResources("AWS::Connect::ContactFlow");
+  const whisper = Object.values(flows).find(
+    (resource) => resource.Properties.Type === "OUTBOUND_WHISPER",
+  );
+  const [condition, unset, set] = whisper?.Properties.Content["Fn::If"] as [
+    string,
+    unknown,
+    unknown,
+  ];
+  expect(condition).toBe("ManualConnectConfigUnset");
+  return { unset: JSON.stringify(unset), set: JSON.stringify(set) };
+}
+
+function countOccurrences(haystack: string, needle: string): number {
+  return haystack.split(needle).length - 1;
+}
+
 describe("CampaignStack", () => {
   it("creates an encrypted, versioned contact-list bucket", () => {
     template.hasResourceProperties("AWS::S3::Bucket", {
@@ -36,23 +61,21 @@ describe("CampaignStack", () => {
   });
 
   it("whisper flow invokes the ANI Lambda and sets the caller id", () => {
-    // Content renders as an Fn::Join because it embeds the ANI Lambda ARN token.
-    template.hasResourceProperties("AWS::Connect::ContactFlow", {
-      Type: "OUTBOUND_WHISPER",
-      Content: {
-        "Fn::Join": Match.arrayWith([
-          Match.arrayWith([Match.stringLikeRegexp("InvokeLambdaFunction")]),
-        ]),
-      },
-    });
-    template.hasResourceProperties("AWS::Connect::ContactFlow", {
-      Type: "OUTBOUND_WHISPER",
-      Content: {
-        "Fn::Join": Match.arrayWith([
-          Match.arrayWith([Match.stringLikeRegexp("UpdateContactCallerId")]),
-        ]),
-      },
-    });
+    const { unset, set } = whisperFlowVariants();
+    expect(unset).toContain("InvokeLambdaFunction");
+    expect(set).toContain("InvokeLambdaFunction");
+    expect(set).toContain("UpdateContactCallerId");
+  });
+
+  it("omits the fallback caller-id action while the default ANI is unset", () => {
+    // A non-E.164 placeholder must never reach a published flow, so the whole
+    // action is dropped and lookup failures fall through to the greeting. Connect
+    // then uses the outbound caller ID of the queue behind the flow.
+    const { unset, set } = whisperFlowVariants();
+    expect(unset).not.toContain(DEFAULT_CALLER_ID_ACTION_ID);
+    expect(set).toContain(DEFAULT_CALLER_ID_ACTION_ID);
+    expect(countOccurrences(unset, "UpdateContactCallerId")).toBe(1);
+    expect(countOccurrences(set, "UpdateContactCallerId")).toBe(2);
   });
 
   it("creates an agentless connectcampaignsv2 campaign", () => {
@@ -78,12 +101,24 @@ describe("CampaignStack", () => {
     });
   });
 
-  it("allows deploying while the manual Connect config is still 'TBD'", () => {
-    // Deploying before the outbound number is claimed is intentionally
-    // permitted; operators update connect/source-phone-number and
-    // connect/default-ani later (see docs/operators-manual.md) and redeploy.
-    const rules = template.toJSON().Rules ?? {};
-    expect(rules.ConnectManualConfigSet).toBeUndefined();
+  it("omits the campaign source phone number while it is still 'TBD'", () => {
+    // Claiming the number is a manual console step, so the deploy must stay green
+    // without it. ConnectSourcePhoneNumber is optional and ConnectQueueId supplies
+    // the caller ID instead, so the placeholder is dropped rather than published.
+    template.hasCondition("ManualConnectConfigUnset", {
+      "Fn::Equals": Match.arrayWith(["TBD"]),
+    });
+    template.hasResourceProperties("AWS::ConnectCampaignsV2::Campaign", {
+      ChannelSubtypeConfig: {
+        Telephony: Match.objectLike({
+          DefaultOutboundConfig: Match.objectLike({
+            ConnectSourcePhoneNumber: {
+              "Fn::If": Match.arrayWith(["ManualConnectConfigUnset", { Ref: "AWS::NoValue" }]),
+            },
+          }),
+        }),
+      },
+    });
   });
 
   it("deploys the sample contact list", () => {

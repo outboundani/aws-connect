@@ -8,6 +8,7 @@ CDK app for the outbound campaign. Depends on [`infra-connect`](../infra-connect
 - **Whisper flow** (`OUTBOUND_WHISPER`) — invokes the OutboundIQ ANI-lookup Lambda, sets the outbound caller ID to the returned ANI (falls back to `/connect/default-ani` on `status != assigned` or error), greets the customer, and disconnects.
 - **Campaign flow** (`CAMPAIGN`) — hands the connected contact off to the whisper flow.
 - **Agentless campaign** (`AWS::ConnectCampaignsV2::Campaign`) — telephony, `OutboundMode: Agentless`, referencing the instance, campaign flow, source phone number, and queue.
+- **Stack output `SourcePhoneNumberStatus`** — whether this deploy applied a claimed outbound number or omitted it.
 - **Lambda permission** allowing `connect.amazonaws.com` to invoke the ANI Lambda.
 - SSM output: `/dev/connect-poc/campaign/campaign-arn`.
 
@@ -17,9 +18,9 @@ CDK app for the outbound campaign. Depends on [`infra-connect`](../infra-connect
 
 ## Prerequisites / manual steps
 
-- Deploy `infra-connect`, `infra-connect-admin`, `infra-lambdas` first.
-- Set the `source-phone-number` and `default-ani` SSM params (see [`infra-connect`](../infra-connect/)). The stack **deploys fine while these are still `TBD`**, but the campaign will not place valid calls until both are real E.164 values. They are read at deploy time, so **update the params and redeploy `infra-campaign`** once the number is claimed.
-- **Onboard the instance to outbound campaigns** in the Connect console (no CloudFormation support) — the `ConnectCampaignsV2::Campaign` resource requires this.
+- Deploy `infra-connect`, `infra-connect-admin`, `infra-lambdas` first. `infra-connect` also onboards the instance to outbound campaigns, which the `ConnectCampaignsV2::Campaign` resource and both contact flows require.
+- **Claiming the outbound number stays a manual console step**, and this stack deploys green without it. While `source-phone-number` is `TBD` the campaign is created with no `ConnectSourcePhoneNumber` (valid, because `ConnectQueueId` supplies the caller ID) and the whisper flow is published without its fallback caller-ID action, so a non-E.164 placeholder never reaches a flow. Calls then use the queue's outbound caller ID rather than failing to deploy.
+- Once a number is claimed, set `source-phone-number` and `default-ani` (see [`infra-connect`](../infra-connect/)) and re-run the **Deploy (dev)** workflow (`workflow_dispatch`) to apply them — both are read at deploy time, and no code change is needed to trigger it.
 - **Load contacts** into the campaign (console/API); the S3 sample list is illustrative.
 
 > The Connect flow-language `Type`/`Parameters` in [`lib/flows`](lib/flows/) are modeled on console exports. Validate against a fresh console export before a production deploy.

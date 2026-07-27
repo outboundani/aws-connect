@@ -48,6 +48,19 @@ If an account already has the GitHub OIDC provider, reuse it:
 npx cdk deploy -c createOidcProvider=false
 ```
 
+> **Do not flip `createOidcProvider` to `false` on a stack that created the provider.**
+> Doing so removes the resource from the stack, so CloudFormation deletes the OIDC
+> provider and every workflow loses the ability to assume the deploy role. The flag is
+> for the initial deploy into an account that already has a provider.
+
+## Why this app is not in the deploy pipeline
+
+[`deploy-dev.yml`](../.github/workflows/deploy-dev.yml) deploys only the four runtime
+stacks. This one is excluded deliberately: it creates the role the pipeline
+authenticates with, so having the pipeline modify it mid-run risks locking itself out.
+Changes here are applied manually with `npx cdk deploy`. Note that a merge touching only
+`infra-cicd/` therefore deploys nothing.
+
 ## After deploy
 
 1. Copy the `DeployRoleArn` output.

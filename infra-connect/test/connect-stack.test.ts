@@ -1,5 +1,5 @@
 import { App, Tags } from "aws-cdk-lib";
-import { Template } from "aws-cdk-lib/assertions";
+import { Match, Template } from "aws-cdk-lib/assertions";
 import { ConnectStack } from "../lib/stacks/connect-stack";
 import { getEnvironmentConfig } from "../lib/config/environments";
 
@@ -34,6 +34,32 @@ describe("ConnectStack", () => {
     });
     template.hasResourceProperties("AWS::SSM::Parameter", {
       Name: "/dev/connect-poc/connect/instance-id",
+    });
+  });
+
+  it("onboards the instance to outbound campaigns", () => {
+    // infra-campaign cannot create its flows or campaign without this, so it is
+    // automated rather than left as a manual console step. The call payload is an
+    // Fn::Join because it embeds the instance-id token.
+    const resources = template.findResources("Custom::AWS");
+    const onboarding = JSON.stringify(Object.values(resources)[0]?.Properties);
+    expect(onboarding).toContain("connectcampaignsv2");
+    expect(onboarding).toContain("StartInstanceOnboardingJob");
+    expect(onboarding).toContain('\\"encryptionConfig\\":{\\"enabled\\":false}');
+  });
+
+  it("grants the onboarding custom resource the service-linked role permission", () => {
+    template.hasResourceProperties("AWS::IAM::Policy", {
+      PolicyDocument: Match.objectLike({
+        Statement: Match.arrayWith([
+          Match.objectLike({
+            Action: "iam:CreateServiceLinkedRole",
+            Condition: {
+              StringEquals: { "iam:AWSServiceName": "connect-campaigns.amazonaws.com" },
+            },
+          }),
+        ]),
+      }),
     });
   });
 

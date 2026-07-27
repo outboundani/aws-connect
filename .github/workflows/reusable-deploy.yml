@@ -20,11 +20,12 @@ on:
         required: false
         default: ""
         type: string
-    # Configuration variables consumed here. Both are set at the repository
+    # Configuration variables consumed here. All are set at the repository
     # level; an environment-scoped variable of the same name takes precedence,
     # which is how a future non-dev environment would target another account.
-    #   vars.AWS_ROLE_ARN  - the infra-cicd deploy role ARN (required)
-    #   vars.AWS_REGION    - target region (optional, defaults to us-east-1)
+    #   vars.AWS_ROLE_ARN     - the infra-cicd deploy role ARN (required)
+    #   vars.AWS_REGION       - target region (optional, defaults to us-east-1)
+    #   vars.ALARM_SNS_EMAIL  - alarm topic subscriber (optional; infra-lambdas)
 
 permissions:
   id-token: write
@@ -34,6 +35,9 @@ jobs:
   deploy:
     name: Deploy ${{ inputs.component }}
     runs-on: ubuntu-latest
+    # Amazon Connect resources and custom resources can hang service-side; fail
+    # fast rather than burning the 6h GitHub default.
+    timeout-minutes: 45
     environment: ${{ inputs.environment }}
     steps:
       - uses: actions/checkout@v4
@@ -62,4 +66,8 @@ jobs:
         run: npm ci
       - name: CDK deploy
         working-directory: ${{ inputs.component }}
+        # ALARM_SNS_EMAIL is optional: unset simply leaves the alarm topic without
+        # a subscriber (infra-lambdas).
+        env:
+          ALARM_SNS_EMAIL: ${{ vars.ALARM_SNS_EMAIL }}
         run: npx cdk deploy --all --require-approval never --context environment=${{ inputs.environment }}

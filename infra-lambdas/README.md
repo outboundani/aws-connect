@@ -13,7 +13,7 @@ CDK app that provisions the runtime infrastructure for the OutboundIQ Lambdas. I
 - **Post-call SQS queue + DLQ** — `maxReceiveCount: 3`, DLQ retention 14 days.
 - **Four Lambdas** (Node.js 20, X-Ray active): `ani-lookup` (8s timeout), `post-call`, `reporting` (SQS event source with partial batch failure reporting), and `number-import` (120s timeout, manual invoke).
 - **EventBridge rule** matching Amazon Connect `DISCONNECTED` contact events for this instance -> post-call Lambda, with a dead-letter queue and capped retries. Connect publishes these events to the account default event bus automatically (no enablement step); delivery is best-effort.
-- **CloudWatch alarms** (SNS-backed): per-Lambda errors, ANI duration (>6.4s ≈ 80% of the 8s limit), DLQ depth, and custom metric alarms for `ani-lookup` (`ApiTimeout`, `AuthFailure`), `reporting` (`AuthFailure`, `MalformedResponse`), and `number-import` (`AuthFailure`). The alarm SNS topic has no subscription unless `alarmSnsEmail` is set in config; subscribe an endpoint out-of-band (see the deployment runbook).
+- **CloudWatch alarms** (SNS-backed): per-Lambda errors, ANI duration (>6.4s ≈ 80% of the 8s limit), DLQ depth, and custom metric alarms for `ani-lookup` (`ApiTimeout`, `AuthFailure`), `reporting` (`AuthFailure`, `MalformedResponse`), and `number-import` (`AuthFailure`). The alarm SNS topic has no subscription unless `alarmSnsEmail` is set in config, which reads the `ALARM_SNS_EMAIL` environment variable (the deploy pipeline passes the repository variable of the same name). Leaving it unset only means no subscriber.
 
 ## SSM outputs (for downstream stacks)
 
