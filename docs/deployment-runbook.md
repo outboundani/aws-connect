@@ -44,7 +44,8 @@ make that true:
 - `infra-connect` onboards the instance to outbound campaigns itself (a custom
   resource calling `StartInstanceOnboardingJob`). This is not optional
   configuration: without it neither contact flow nor the campaign can be created.
-  It is asynchronous, and the two stacks deploying in between supply the wait.
+  It is asynchronous and nothing waits for it; the two stacks deploying in between
+  supply the wait. See the onboarding limitations in section 7.
 - `infra-campaign` gates each manual call setting on its own condition, so all four
   combinations deploy. While `connect/source-phone-number` is `TBD` the campaign is
   created with no source phone number (valid, because the queue supplies the caller
@@ -136,18 +137,26 @@ CloudWatch Logs Insights on `contactId` / `dial_id`.
   re-run) or `cd <app> && npx cdk deploy` from the previous commit. Re-apply any
   manual SSM/secret values afterward (redeploying a stack resets its seeded
   parameters — see the Operators Manual redeploy caveat).
-- **Failed campaigns onboarding**: if the `infra-connect` onboarding custom resource
-  reports a failure, `StartInstanceOnboardingJob` keeps returning that `FAILED`
-  status for 14 days from the first attempt, so retrying the deploy alone will not
-  clear it. Fix the underlying cause (the `failureCode` names it — typically
-  `IAM_ACCESS_DENIED` or `EVENT_BRIDGE_ACCESS_DENIED`), then reset the job before
-  redeploying:
+- **Failed campaigns onboarding**: `StartInstanceOnboardingJob` returns HTTP 200 with
+  the outcome in the body, so a failed onboarding leaves `infra-connect` green. Check
+  the stack's `CampaignsOnboardingStatus` output after a deploy; `FAILED` there is the
+  signal to act. Once failed, the API replays that status for 14 days from the first
+  attempt, so the job must be deleted before it can be retried.
+
+  Recovery is manual, and **redeploying is not enough**: CloudFormation does not
+  re-invoke a custom resource whose properties have not changed, so a deploy of an
+  otherwise-unmodified `infra-connect` never calls `StartInstanceOnboardingJob` again.
+  Read the failure code, fix the underlying cause (typically `IAM_ACCESS_DENIED` or
+  `EVENT_BRIDGE_ACCESS_DENIED`), then delete and restart the job explicitly:
   ```bash
   aws connectcampaignsv2 get-instance-onboarding-job-status \
     --connect-instance-id <instance-id>
   aws connectcampaignsv2 delete-instance-onboarding-job \
     --connect-instance-id <instance-id>
+  aws connectcampaignsv2 start-instance-onboarding-job \
+    --connect-instance-id <instance-id> --encryption-config enabled=false
   ```
+  Confirm with `get-instance-onboarding-job-status` that it reaches `SUCCEEDED`.
 - **Post-call DLQ replay**: if the `post-call` DLQ has messages (alarm fired),
   inspect them, fix the downstream cause (e.g. OutboundIQ auth/endpoint), then
   redrive from the DLQ back to the source queue (SQS console "Start DLQ redrive"
@@ -159,3 +168,22 @@ CloudWatch Logs Insights on `contactId` / `dial_id`.
 - **Secret/URL repoint**: rotate the API key or repoint `outboundiq/api-base-url`
   in place; runtime picks it up within the cache TTL (~60s SSM, ~5m secret) with
   no redeploy.
+
+### Known onboarding limitations
+
+Two accepted gaps in how `infra-connect` handles outbound-campaigns onboarding. Both
+would be closed by replacing the `AwsCustomResource` with a `custom_resources.Provider`
+whose `isCompleteHandler` polls `GetInstanceOnboardingJobStatus`.
+
+1. **Recovery is manual.** Nothing deletes a `FAILED` job automatically, so the
+   14-day replay window has to be cleared by hand using the commands above. The
+   custom resource's IAM policy is kept in step with the onboarding policy AWS
+   documents, which is what makes the two preventable failure codes
+   (`IAM_ACCESS_DENIED`, `EVENT_BRIDGE_ACCESS_DENIED`) unlikely in the first place —
+   but the remaining codes (quota, KMS, internal) can still occur.
+2. **Nothing waits for `IN_PROGRESS` to reach `SUCCEEDED`.** The wait comes only from
+   `infra-connect-admin` and `infra-lambdas` deploying in between. Because
+   `deploy-dev.yml` deploys just the changed components, a change touching only
+   `infra-connect/` and `infra-campaign/` skips both middle jobs and lets
+   `infra-campaign` race an in-progress onboarding. If that happens, re-run the
+   **Deploy (dev)** workflow once onboarding reports `SUCCEEDED`.

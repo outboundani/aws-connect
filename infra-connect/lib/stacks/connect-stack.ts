@@ -1,5 +1,5 @@
 import { Construct } from "constructs";
-import { Stack, StackProps } from "aws-cdk-lib";
+import { CfnOutput, Stack, StackProps } from "aws-cdk-lib";
 import * as connect from "aws-cdk-lib/aws-connect";
 import * as iam from "aws-cdk-lib/aws-iam";
 import * as ssm from "aws-cdk-lib/aws-ssm";
@@ -50,7 +50,7 @@ export class ConnectStack extends Stack {
     // supplies the wait. If that buffer ever proves insufficient, replace this
     // with a custom_resources.Provider whose isCompleteHandler polls
     // GetInstanceOnboardingJobStatus.
-    new cr.AwsCustomResource(this, "CampaignsOnboarding", {
+    const onboarding = new cr.AwsCustomResource(this, "CampaignsOnboarding", {
       // connectcampaignsv2 is recent and niche, so it is not safe to assume the
       // Lambda runtime's bundled AWS SDK includes its client. Installing the
       // latest SDK at runtime costs startup time but guarantees the call resolves.
@@ -65,11 +65,25 @@ export class ConnectStack extends Stack {
         physicalResourceId: cr.PhysicalResourceId.of(
           `campaigns-onboarding-${this.instance.attrId}`,
         ),
+        // The API returns HTTP 200 with the outcome in the body, so a failed
+        // onboarding does not fail this resource. Capture the status to report it
+        // (below) instead of leaving the failure to surface as an unrelated-looking
+        // infra-campaign error. `failureCode` is deliberately not requested: it is
+        // absent from the response unless the job failed, and getResponseField on a
+        // missing attribute would fail the stack on the happy path.
+        outputPaths: ["connectInstanceOnboardingJobStatus.status"],
       },
       // Permissions per the outbound-campaigns onboarding policy documented in
       // the Amazon Connect admin guide. The job creates the
       // AWSServiceRoleForConnectCampaigns service-linked role and EventBridge
       // managed rules on our behalf, hence the iam:* and events:* actions.
+      //
+      // Keep this list matching that policy. A missing action surfaces as an
+      // asynchronous IAM_ACCESS_DENIED / EVENT_BRIDGE_ACCESS_DENIED failure code
+      // rather than an SDK error, and a failed job's status is then replayed for
+      // 14 days (see the deployment runbook). The KMS actions in the documented
+      // policy are omitted deliberately: they apply only to a customer-managed
+      // key, and `encryptionConfig.enabled` is false above.
       policy: cr.AwsCustomResourcePolicy.fromStatements([
         new iam.PolicyStatement({
           actions: [
@@ -79,6 +93,11 @@ export class ConnectStack extends Stack {
             "connect-campaigns:GetConnectInstanceConfig",
             "connect:DescribeInstance",
             "connect:DescribeInstanceAttribute",
+            // Onboarding sets an instance attribute, so without this the job
+            // fails with IAM_ACCESS_DENIED.
+            "connect:UpdateInstanceAttribute",
+            "connect:ListInstances",
+            "ds:DescribeDirectories",
             "events:PutRule",
             "events:PutTargets",
             "iam:AttachRolePolicy",
@@ -94,6 +113,18 @@ export class ConnectStack extends Stack {
           },
         }),
       ]),
+    });
+
+    // Onboarding is asynchronous, so this is the status as of the deploy that ran
+    // it: usually IN_PROGRESS on a first deploy and SUCCEEDED thereafter. FAILED
+    // here is the signal to act -- read the failureCode with
+    // `aws connectcampaignsv2 get-instance-onboarding-job-status` and follow the
+    // recovery steps in docs/deployment-runbook.md, because the failed status is
+    // replayed for 14 days until the job is deleted.
+    new CfnOutput(this, "CampaignsOnboardingStatus", {
+      description:
+        "Outbound-campaigns onboarding status as of the last deploy (IN_PROGRESS, SUCCEEDED, or FAILED).",
+      value: onboarding.getResponseField("connectInstanceOnboardingJobStatus.status"),
     });
 
     // --- Identifiers for downstream stacks ---

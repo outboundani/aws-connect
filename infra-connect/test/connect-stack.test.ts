@@ -63,6 +63,55 @@ describe("ConnectStack", () => {
     });
   });
 
+  it("grants every action the documented onboarding policy requires", () => {
+    // A missing action fails the job asynchronously with IAM_ACCESS_DENIED or
+    // EVENT_BRIDGE_ACCESS_DENIED, and that status is then replayed for 14 days, so
+    // the list is asserted rather than left to drift.
+    template.hasResourceProperties("AWS::IAM::Policy", {
+      PolicyDocument: Match.objectLike({
+        Statement: Match.arrayWith([
+          Match.objectLike({
+            Action: Match.arrayWith([
+              "connect-campaigns:StartInstanceOnboardingJob",
+              "connect-campaigns:GetInstanceOnboardingJobStatus",
+              "connect-campaigns:DeleteInstanceOnboardingJob",
+              "connect-campaigns:GetConnectInstanceConfig",
+              "connect:DescribeInstance",
+              "connect:DescribeInstanceAttribute",
+              "connect:UpdateInstanceAttribute",
+              "connect:ListInstances",
+              "ds:DescribeDirectories",
+              "events:PutRule",
+              "events:PutTargets",
+              "iam:AttachRolePolicy",
+              "iam:PutRolePolicy",
+            ]),
+          }),
+        ]),
+      }),
+    });
+  });
+
+  it("reports the onboarding status as a stack output", () => {
+    // StartInstanceOnboardingJob returns HTTP 200 with the outcome in the body, so
+    // a failed onboarding leaves this stack green; the output is what makes it
+    // visible here instead of as an infra-campaign error two stacks later.
+    const outputs = template.findOutputs("CampaignsOnboardingStatus");
+    expect(Object.keys(outputs)).toHaveLength(1);
+    expect(JSON.stringify(outputs.CampaignsOnboardingStatus.Value)).toContain(
+      "connectInstanceOnboardingJobStatus.status",
+    );
+  });
+
+  it("does not request failureCode, which is absent unless the job failed", () => {
+    // getResponseField on a missing attribute fails the stack operation, so asking
+    // for failureCode would turn every successful deploy red.
+    const resources = template.findResources("Custom::AWS");
+    const onboarding = JSON.stringify(Object.values(resources)[0]?.Properties);
+    expect(onboarding).toContain("connectInstanceOnboardingJobStatus.status");
+    expect(onboarding).not.toContain("failureCode");
+  });
+
   it("seeds manual-config placeholders for the source phone number and default ANI", () => {
     template.hasResourceProperties("AWS::SSM::Parameter", {
       Name: "/dev/connect-poc/connect/source-phone-number",
