@@ -7,6 +7,8 @@ on:
 
 permissions:
   contents: read
+  # dorny/paths-filter reads the PR's changed files via the GitHub API.
+  pull-requests: read
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
