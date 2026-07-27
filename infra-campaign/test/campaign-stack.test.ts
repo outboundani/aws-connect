@@ -33,7 +33,7 @@ function whisperFlowVariants(): { unset: string; set: string } {
     unknown,
     unknown,
   ];
-  expect(condition).toBe("ManualConnectConfigUnset");
+  expect(condition).toBe("DefaultAniUnset");
   return { unset: JSON.stringify(unset), set: JSON.stringify(set) };
 }
 
@@ -105,7 +105,7 @@ describe("CampaignStack", () => {
     // Claiming the number is a manual console step, so the deploy must stay green
     // without it. ConnectSourcePhoneNumber is optional and ConnectQueueId supplies
     // the caller ID instead, so the placeholder is dropped rather than published.
-    template.hasCondition("ManualConnectConfigUnset", {
+    template.hasCondition("SourcePhoneNumberUnset", {
       "Fn::Equals": Match.arrayWith(["TBD"]),
     });
     template.hasResourceProperties("AWS::ConnectCampaignsV2::Campaign", {
@@ -113,12 +113,30 @@ describe("CampaignStack", () => {
         Telephony: Match.objectLike({
           DefaultOutboundConfig: Match.objectLike({
             ConnectSourcePhoneNumber: {
-              "Fn::If": Match.arrayWith(["ManualConnectConfigUnset", { Ref: "AWS::NoValue" }]),
+              "Fn::If": Match.arrayWith(["SourcePhoneNumberUnset", { Ref: "AWS::NoValue" }]),
             },
           }),
         }),
       },
     });
+  });
+
+  it("gates the source number and the default ANI on independent conditions", () => {
+    // The two values are separate manual steps, so each must be gated on its own
+    // parameter. Sharing one condition meant a claimed number with an unset ANI
+    // published "TBD" as a caller ID (a deploy failure), while a set ANI with an
+    // unclaimed number discarded the fallback action an operator had configured.
+    template.hasCondition("DefaultAniUnset", { "Fn::Equals": Match.arrayWith(["TBD"]) });
+    const conditions = template.toJSON().Conditions as Record<string, unknown>;
+    const paramRef = (name: string): unknown =>
+      ((conditions[name] as { "Fn::Equals": unknown[] })["Fn::Equals"] as unknown[])[0];
+    expect(paramRef("SourcePhoneNumberUnset")).not.toEqual(paramRef("DefaultAniUnset"));
+  });
+
+  it("never publishes the 'TBD' placeholder as a caller id", () => {
+    const { unset, set } = whisperFlowVariants();
+    expect(unset).not.toContain("TBD");
+    expect(set).not.toContain("TBD");
   });
 
   it("deploys the sample contact list", () => {

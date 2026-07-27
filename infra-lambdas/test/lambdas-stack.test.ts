@@ -1,20 +1,35 @@
-import { App, Tags } from "aws-cdk-lib";
-import { Template, Match } from "aws-cdk-lib/assertions";
+import { App, Stack, Tags } from "aws-cdk-lib";
+import { Annotations, Template, Match } from "aws-cdk-lib/assertions";
 import { LambdasStack } from "../lib/stacks/lambdas-stack";
-import { getEnvironmentConfig } from "../lib/config/environments";
+import {
+  EnvironmentConfig,
+  getEnvironmentConfig,
+  resolveAlarmSnsEmail,
+} from "../lib/config/environments";
 
-function synth(): Template {
+function synthStack(overrides: Partial<EnvironmentConfig> = {}): Stack {
   const app = new App();
   Tags.of(app).add("aws-apn-id", "pc:4clxv3gtkl5hkeppjsamdk6ee");
-  const config = getEnvironmentConfig("dev");
-  const stack = new LambdasStack(app, "test-lambdas", { config, env: config.awsEnv });
-  return Template.fromStack(stack);
+  const config = { ...getEnvironmentConfig("dev"), ...overrides };
+  return new LambdasStack(app, "test-lambdas", { config, env: config.awsEnv });
+}
+
+function synth(overrides: Partial<EnvironmentConfig> = {}): Template {
+  return Template.fromStack(synthStack(overrides));
+}
+
+/** Value of the stack's `AlarmSubscriptionStatus` output. */
+function alarmStatus(template: Template): string {
+  const outputs = template.findOutputs("AlarmSubscriptionStatus");
+  return outputs.AlarmSubscriptionStatus.Value as string;
 }
 
 let template: Template;
 
 beforeAll(() => {
-  template = synth();
+  // Pin the alarm email off so an ALARM_SNS_EMAIL in the developer's shell cannot
+  // change the shared template; the alarm-subscription cases synth their own.
+  template = synth({ alarmSnsEmail: undefined, alarmSnsEmailRejected: undefined });
 });
 
 describe("LambdasStack", () => {
@@ -126,5 +141,58 @@ describe("LambdasStack", () => {
       MetricName: "AuthFailure",
       Dimensions: Match.arrayWith([{ Name: "Handler", Value: "number-import" }]),
     });
+  });
+});
+
+describe("ALARM_SNS_EMAIL handling", () => {
+  it.each([
+    ["a valid address", "ops@example.com", "ops@example.com"],
+    ["surrounding whitespace", "  ops@example.com\n", "ops@example.com"],
+  ])("accepts %s", (_label, raw, expected) => {
+    expect(resolveAlarmSnsEmail(raw)).toEqual({ alarmSnsEmail: expected });
+  });
+
+  it.each([
+    ["no @", "ops.example.com"],
+    ["no dot in the domain", "ops@example"],
+    ["an internal space", "ops @example.com"],
+    ["a comma-separated list", "ops@example.com,dev@example.com"],
+    ["a name-and-address form", "Ops <ops@example.com>"],
+  ])("rejects %s", (_label, raw) => {
+    expect(resolveAlarmSnsEmail(raw)).toEqual({ alarmSnsEmailRejected: raw.trim() });
+  });
+
+  it.each([
+    ["unset", undefined],
+    ["empty", ""],
+    ["whitespace only", "   "],
+  ])("treats %s as no subscriber", (_label, raw) => {
+    expect(resolveAlarmSnsEmail(raw)).toEqual({});
+  });
+
+  it("subscribes a valid address and reports it", () => {
+    const valid = synth({ alarmSnsEmail: "ops@example.com" });
+    valid.hasResourceProperties("AWS::SNS::Subscription", {
+      Protocol: "email",
+      Endpoint: "ops@example.com",
+    });
+    expect(alarmStatus(valid)).toContain("subscribed: ops@example.com");
+  });
+
+  it("drops an invalid address with a warning instead of failing the deploy", () => {
+    // An AWS::SNS::Subscription with a malformed endpoint fails the stack, so a
+    // typo in this optional repository variable must not block a deploy.
+    const stack = synthStack({ alarmSnsEmailRejected: "not-an-email" });
+    Template.fromStack(stack).resourceCountIs("AWS::SNS::Subscription", 0);
+    Annotations.fromStack(stack).hasWarning(
+      "*",
+      Match.stringLikeRegexp("ALARM_SNS_EMAIL is not a single valid email address"),
+    );
+    expect(alarmStatus(Template.fromStack(stack))).toContain("ignored invalid");
+  });
+
+  it("creates no subscription when none is configured", () => {
+    template.resourceCountIs("AWS::SNS::Subscription", 0);
+    expect(alarmStatus(template)).toContain("none configured");
   });
 });

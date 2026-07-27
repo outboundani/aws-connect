@@ -10,9 +10,34 @@ export interface EnvironmentConfig {
   enableXray: boolean;
   /** Optional email subscribed to the alarm SNS topic. */
   alarmSnsEmail?: string;
+  /**
+   * A supplied `ALARM_SNS_EMAIL` that was rejected as malformed. The stack warns
+   * and reports it rather than handing it to SNS, which would fail the deploy.
+   */
+  alarmSnsEmailRejected?: string;
 }
 
 const PROJECT_NAME = "connect-poc";
+
+// One address, no whitespace. Also rejects comma/semicolon-separated lists,
+// since `[^\s@]` excludes the second `@` such a value would contain.
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/**
+ * Splits `ALARM_SNS_EMAIL` into a usable address and a rejected one. The value
+ * comes from a GitHub Actions variable an operator types by hand, and an
+ * `AWS::SNS::Subscription` with a malformed endpoint fails the stack. Since the
+ * subscription is an optional convenience, a bad value is dropped (and surfaced)
+ * instead of blocking the deploy.
+ */
+export function resolveAlarmSnsEmail(raw: string | undefined): {
+  alarmSnsEmail?: string;
+  alarmSnsEmailRejected?: string;
+} {
+  const value = raw?.trim();
+  if (!value) return {};
+  return EMAIL_PATTERN.test(value) ? { alarmSnsEmail: value } : { alarmSnsEmailRejected: value };
+}
 
 // NOTE: account/region are TBD placeholders for this POC. They resolve from the
 // CDK default environment (CDK_DEFAULT_ACCOUNT / CDK_DEFAULT_REGION set by the
@@ -33,7 +58,7 @@ const configs: Record<string, EnvironmentConfig> = {
     // Set to create the alarm subscription at deploy time instead of running
     // `aws sns subscribe` by hand. The pipeline passes the ALARM_SNS_EMAIL
     // repository variable; leaving it unset only means no subscriber.
-    alarmSnsEmail: process.env.ALARM_SNS_EMAIL || undefined,
+    ...resolveAlarmSnsEmail(process.env.ALARM_SNS_EMAIL),
   },
 };
 

@@ -45,9 +45,12 @@ make that true:
   resource calling `StartInstanceOnboardingJob`). This is not optional
   configuration: without it neither contact flow nor the campaign can be created.
   It is asynchronous, and the two stacks deploying in between supply the wait.
-- While `connect/source-phone-number` is still `TBD`, `infra-campaign` creates the
-  campaign with no source phone number (valid, because the queue supplies the
-  caller ID) and publishes the whisper flow without its fallback caller-ID action.
+- `infra-campaign` gates each manual call setting on its own condition, so all four
+  combinations deploy. While `connect/source-phone-number` is `TBD` the campaign is
+  created with no source phone number (valid, because the queue supplies the caller
+  ID). Independently, while `connect/default-ani` is `TBD` the whisper flow is
+  published without its fallback caller-ID action, so a placeholder can never reach
+  a published flow — and setting only one of the two still applies that one.
 
 The consequence is that an unconfigured deployment fails at **call time**, not at
 deploy time: calls use the queue's outbound caller ID, and the Lambdas reject the
@@ -66,13 +69,17 @@ the full inventory and CLI syntax.
    ```
    Takes effect within the cache TTL (~5m); no redeploy.
 2. **Claim a phone number** in the Connect console, then set
-   `connect/source-phone-number` and `connect/default-ani` (both E.164). These are
-   read at deploy time, so afterwards run the **Deploy (dev)** workflow via
-   `workflow_dispatch` to apply them — it deploys all four stacks and needs no code
-   change. Confirm via the `SourcePhoneNumberStatus` output on the campaign stack.
+   `connect/source-phone-number` and `connect/default-ani` (both E.164). They are
+   independent — setting one without the other is fine and still applies the one you
+   set. Both are read at deploy time, so afterwards run the **Deploy (dev)** workflow
+   via `workflow_dispatch` to apply them — it deploys all four stacks and needs no
+   code change. Confirm via the `SourcePhoneNumberStatus` and `DefaultAniStatus`
+   outputs on the campaign stack.
 3. **Alarm subscription**: set the `ALARM_SNS_EMAIL` repository variable and the
-   next deploy creates the subscription. Confirm it from the email AWS sends. To
-   add one without a deploy:
+   next deploy creates the subscription. Confirm it from the email AWS sends. A value
+   that is not a single valid address is ignored with a synth warning rather than
+   failing the deploy — check the `AlarmSubscriptionStatus` output on the lambdas
+   stack to see which happened. To add one without a deploy:
    ```bash
    aws sns subscribe \
      --topic-arn arn:aws:sns:<region>:<account>:dev-connect-poc-lambda-alarms \
@@ -104,7 +111,9 @@ the full inventory and CLI syntax.
 - **SSM**: `aws ssm get-parameters-by-path --path /dev/connect-poc --recursive
   --query "Parameters[].{Name:Name,Value:Value}" --output table` — confirm no
   `TBD`/`CHANGE_ME` remain. Until they are set the deploy is still green but calls
-  use the queue's caller ID and OutboundIQ calls are rejected.
+  use the queue's caller ID and OutboundIQ calls are rejected. The campaign stack's
+  `SourcePhoneNumberStatus` and `DefaultAniStatus` outputs report the same thing per
+  setting, as applied by the last deploy.
 - **ANI lookup**: place (or simulate) an outbound campaign call and confirm the
   whisper flow sets the ANI; check the `ani-lookup` logs and the
   `AniAssignedSuccess` metric.

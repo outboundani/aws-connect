@@ -1,6 +1,6 @@
 import * as path from "path";
 import { Construct } from "constructs";
-import { Duration, SecretValue, Stack, StackProps } from "aws-cdk-lib";
+import { Annotations, CfnOutput, Duration, SecretValue, Stack, StackProps } from "aws-cdk-lib";
 import * as cloudwatch from "aws-cdk-lib/aws-cloudwatch";
 import * as cwActions from "aws-cdk-lib/aws-cloudwatch-actions";
 import * as events from "aws-cdk-lib/aws-events";
@@ -218,6 +218,23 @@ export class LambdasStack extends Stack {
     if (config.alarmSnsEmail) {
       alarmTopic.addSubscription(new subscriptions.EmailSubscription(config.alarmSnsEmail));
     }
+    // A malformed endpoint fails AWS::SNS::Subscription, which would let a typo in
+    // an optional repository variable break the whole deploy. Warn and report
+    // instead; subscribe by hand with `aws sns subscribe` in the meantime.
+    if (config.alarmSnsEmailRejected) {
+      Annotations.of(this).addWarning(
+        `ALARM_SNS_EMAIL is not a single valid email address (${config.alarmSnsEmailRejected}); ` +
+          "no alarm subscription was created. Fix the repository variable and redeploy.",
+      );
+    }
+    new CfnOutput(this, "AlarmSubscriptionStatus", {
+      description: "Whether an email address is subscribed to the Lambda alarm topic.",
+      value: config.alarmSnsEmail
+        ? `subscribed: ${config.alarmSnsEmail} (confirm from the AWS email)`
+        : config.alarmSnsEmailRejected
+          ? `ignored invalid ALARM_SNS_EMAIL: ${config.alarmSnsEmailRejected}`
+          : "none configured - set the ALARM_SNS_EMAIL repository variable and redeploy",
+    });
     const alarmAction = new cwActions.SnsAction(alarmTopic);
 
     const lambdas = [

@@ -71,9 +71,12 @@ and stops the chain if one fails.
   environments.
 
 Deploys are designed to stay green with no manual AWS configuration in place: the
-instance is onboarded to outbound campaigns automatically, and while the outbound number
-is unclaimed `infra-campaign` omits the campaign's source number and the whisper flow's
-fallback caller-ID action. Missing configuration surfaces at call time, not deploy time.
+instance is onboarded to outbound campaigns automatically, and each manual call setting
+is gated on its own condition, so any combination of set and unset values deploys.
+While `connect/source-phone-number` is `TBD` the campaign omits its source number;
+while `connect/default-ani` is `TBD` the whisper flow omits its fallback caller-ID
+action. A malformed `ALARM_SNS_EMAIL` is likewise dropped with a warning rather than
+failing the stack. Missing configuration surfaces at call time, not deploy time.
 See the [deployment runbook](docs/deployment-runbook.md).
 
 ## Runtime configuration (no redeploy)

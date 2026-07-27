@@ -57,17 +57,24 @@ export class CampaignStack extends Stack {
       ssmParamPath(config, "connect/default-ani"),
     );
 
-    // Claiming the outbound number is a manual console step, so both values may
-    // still be the "TBD" placeholder. Rather than publishing a non-E.164 value
-    // into resources that reject it, this stack drops what depends on it: the
-    // campaign's source phone number (below) and the whisper flow's fallback
-    // caller-ID action. Connect then falls back to the outbound caller ID of the
-    // queue behind the flow, so deploys stay green and the shortfall shows up at
-    // call time instead. Both values are read at deploy time, so after setting
-    // them run the Deploy (dev) workflow manually to apply them -- no code change
-    // needed. See docs/operators-manual.md.
-    const manualConfigUnset = new CfnCondition(this, "ManualConnectConfigUnset", {
+    // Claiming the outbound number and setting the fallback ANI are two separate
+    // manual console steps, so either value may still be the "TBD" placeholder
+    // independently of the other. Rather than publishing a non-E.164 value into
+    // resources that reject it, this stack drops only what depends on the value
+    // that is actually missing: the campaign's source phone number, and the
+    // whisper flow's fallback caller-ID action. Connect then falls back to the
+    // outbound caller ID of the queue behind the flow, so deploys stay green and
+    // the shortfall shows up at call time instead. Keeping the two conditions
+    // separate matters in both directions -- a set source number must not drag a
+    // placeholder ANI into the published flow, and a set ANI must still be used
+    // while the number is unclaimed. Both values are read at deploy time, so
+    // after setting them run the Deploy (dev) workflow manually to apply them --
+    // no code change needed. See docs/operators-manual.md.
+    const sourcePhoneNumberUnset = new CfnCondition(this, "SourcePhoneNumberUnset", {
       expression: Fn.conditionEquals(sourcePhoneNumber, "TBD"),
+    });
+    const defaultAniUnset = new CfnCondition(this, "DefaultAniUnset", {
+      expression: Fn.conditionEquals(defaultAni, "TBD"),
     });
 
     // --- Contact list bucket + sample list (illustrative; loaded manually) ---
@@ -97,7 +104,7 @@ export class CampaignStack extends Stack {
       // placeholder variant has no fallback caller-ID action at all, so a
       // non-E.164 value can never reach a published flow.
       content: Fn.conditionIf(
-        manualConfigUnset.logicalId,
+        defaultAniUnset.logicalId,
         buildWhisperFlowContent({ aniLookupArn }),
         buildWhisperFlowContent({ aniLookupArn, defaultAni }),
       ).toString(),
@@ -145,7 +152,7 @@ export class CampaignStack extends Stack {
             // Optional property: omitted while unclaimed, which is valid because
             // connectQueueId above supplies the caller ID instead.
             connectSourcePhoneNumber: Fn.conditionIf(
-              manualConfigUnset.logicalId,
+              sourcePhoneNumberUnset.logicalId,
               Aws.NO_VALUE,
               sourcePhoneNumber,
             ).toString(),
@@ -161,14 +168,22 @@ export class CampaignStack extends Stack {
       stringValue: campaign.attrArn,
     });
 
-    // Surfaces whether this deploy applied a real outbound number, so the state
-    // is visible in the stack outputs without querying SSM.
+    // Surfaces whether this deploy applied the two manual call settings, so the
+    // state is visible in the stack outputs without querying SSM.
     new CfnOutput(this, "SourcePhoneNumberStatus", {
       description: "Whether the campaign deployed with a claimed outbound source phone number.",
       value: Fn.conditionIf(
-        manualConfigUnset.logicalId,
-        "unset - campaign uses the queue caller ID; claim a number, set connect/source-phone-number and connect/default-ani, then re-run Deploy (dev)",
+        sourcePhoneNumberUnset.logicalId,
+        "unset - campaign uses the queue caller ID; claim a number, set connect/source-phone-number, then re-run Deploy (dev)",
         sourcePhoneNumber,
+      ).toString(),
+    });
+    new CfnOutput(this, "DefaultAniStatus", {
+      description: "Whether the whisper flow deployed with a fallback caller-ID action.",
+      value: Fn.conditionIf(
+        defaultAniUnset.logicalId,
+        "unset - whisper flow has no fallback caller ID; set connect/default-ani, then re-run Deploy (dev)",
+        defaultAni,
       ).toString(),
     });
   }
