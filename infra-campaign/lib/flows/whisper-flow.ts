@@ -2,8 +2,7 @@
  * Builds the Amazon Connect "whisper" flow content (JSON string) for the
  * outbound campaign. It invokes the OutboundIQ ANI-lookup Lambda, sets the
  * outbound caller ID to the returned ANI (falling back to the default ANI when
- * the lookup returns `status != "assigned"` or errors), greets the customer,
- * and disconnects.
+ * the lookup returns `status != "assigned"` or errors), and ends the flow.
  *
  * NOTE: Amazon Connect flow-language action `Type`/`Parameters` schemas evolve;
  * these are modeled on console exports. Before a production deploy, validate by
@@ -30,14 +29,13 @@ const IDS = {
   compareStatus: "00000000-0000-4000-8000-000000000003",
   setAssignedCallerId: "00000000-0000-4000-8000-000000000004",
   setDefaultCallerId: "00000000-0000-4000-8000-000000000005",
-  sayHello: "00000000-0000-4000-8000-000000000006",
-  disconnect: "00000000-0000-4000-8000-000000000007",
+  disconnect: "00000000-0000-4000-8000-000000000006",
 } as const;
 
 export function buildWhisperFlowContent(tokens: WhisperFlowTokens): string {
   // Where the "lookup did not assign an ANI" paths go. With no default ANI
-  // configured there is nothing to set, so they skip straight to the greeting.
-  const fallback = tokens.defaultAni === undefined ? IDS.sayHello : IDS.setDefaultCallerId;
+  // configured there is nothing to set, so they skip straight to disconnect.
+  const fallback = tokens.defaultAni === undefined ? IDS.disconnect : IDS.setDefaultCallerId;
   const flow = {
     Version: "2019-10-30",
     StartAction: IDS.logging,
@@ -46,7 +44,7 @@ export function buildWhisperFlowContent(tokens: WhisperFlowTokens): string {
       name: "OutboundIqWhisperFlow",
       description: "Set outbound ANI from OutboundIQ, greet, and disconnect.",
       type: "outboundWhisper",
-      status: "PUBLISHED",
+      status: "published",
       ActionMetadata: {},
     },
     Actions: [
@@ -88,7 +86,7 @@ export function buildWhisperFlowContent(tokens: WhisperFlowTokens): string {
         Type: "UpdateContactCallerId",
         Parameters: { CallerId: { Number: "$.External.outbound_ani" } },
         Transitions: {
-          NextAction: IDS.sayHello,
+          NextAction: IDS.disconnect,
           Errors: [{ NextAction: fallback, ErrorType: "NoMatchingError" }],
         },
       },
@@ -100,23 +98,14 @@ export function buildWhisperFlowContent(tokens: WhisperFlowTokens): string {
               Type: "UpdateContactCallerId",
               Parameters: { CallerId: { Number: tokens.defaultAni } },
               Transitions: {
-                NextAction: IDS.sayHello,
-                Errors: [{ NextAction: IDS.sayHello, ErrorType: "NoMatchingError" }],
+                NextAction: IDS.disconnect,
+                Errors: [{ NextAction: IDS.disconnect, ErrorType: "NoMatchingError" }],
               },
             },
           ]),
       {
-        Identifier: IDS.sayHello,
-        Type: "MessageParticipant",
-        Parameters: { Text: "Hello, this is a test call from the OutboundIQ campaign. Goodbye." },
-        Transitions: {
-          NextAction: IDS.disconnect,
-          Errors: [{ NextAction: IDS.disconnect, ErrorType: "NoMatchingError" }],
-        },
-      },
-      {
         Identifier: IDS.disconnect,
-        Type: "DisconnectParticipant",
+        Type: "EndFlowExecution",
         Parameters: {},
         Transitions: {},
       },

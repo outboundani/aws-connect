@@ -69,7 +69,7 @@ describe("CampaignStack", () => {
 
   it("omits the fallback caller-id action while the default ANI is unset", () => {
     // A non-E.164 placeholder must never reach a published flow, so the whole
-    // action is dropped and lookup failures fall through to the greeting. Connect
+    // action is dropped and lookup failures fall through to EndFlowExecution. Connect
     // then uses the outbound caller ID of the queue behind the flow.
     const { unset, set } = whisperFlowVariants();
     expect(unset).not.toContain(DEFAULT_CALLER_ID_ACTION_ID);
