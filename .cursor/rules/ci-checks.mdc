@@ -1,0 +1,27 @@
+---
+description: Run local CI checks after making code changes
+alwaysApply: true
+---
+
+# Verify changes with local CI checks
+
+After editing code in a component, run that component's checks before finishing.
+These mirror `.github/workflows/ci.yml` and need no AWS access. Only run checks
+for components you actually changed.
+
+Per changed component (`cd <component>`):
+1. `npm run typecheck`
+2. `npm run lint -- --max-warnings 0`
+3. `npm run format:check`  (if it fails, run `npm run format`, then re-check)
+4. `npm test`
+5. Infra apps only (`infra-*`): `npx cdk synth --quiet --context environment=dev`
+
+Component notes:
+- `workflow-outbound-campaign` and `workflow-outboundiq-number-import` are
+  runtime code only (no CDK app): skip step 5.
+- Changing either workflow component also requires validating `infra-lambdas`
+  (it bundles both components' handlers at synth). Install the runtime deps
+  first: from each changed workflow component run `npm ci`. `infra-lambdas`
+  synth/test needs `workflow-outbound-campaign` AND
+  `workflow-outboundiq-number-import` deps installed.
+- On native Windows PowerShell, run the per-component npm commands directly.

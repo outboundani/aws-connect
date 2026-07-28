@@ -1,0 +1,190 @@
+import * as path from "path";
+import { Construct } from "constructs";
+import { Aws, CfnCondition, CfnOutput, Fn, RemovalPolicy, Stack, StackProps } from "aws-cdk-lib";
+import * as connect from "aws-cdk-lib/aws-connect";
+import * as campaigns from "aws-cdk-lib/aws-connectcampaignsv2";
+import * as lambda from "aws-cdk-lib/aws-lambda";
+import * as s3 from "aws-cdk-lib/aws-s3";
+import * as s3deploy from "aws-cdk-lib/aws-s3-deployment";
+import * as ssm from "aws-cdk-lib/aws-ssm";
+import { EnvironmentConfig } from "../config/environments";
+import { resourceName, ssmParamPath } from "../config/naming";
+import { buildWhisperFlowContent } from "../flows/whisper-flow";
+import { buildCampaignFlowContent } from "../flows/campaign-flow";
+
+export interface CampaignStackProps extends StackProps {
+  config: EnvironmentConfig;
+}
+
+/** Extracts the trailing id segment from a Connect ARN, e.g. `.../contact-flow/<id>`. */
+function idFromArn(arn: string, separator: string): string {
+  return Fn.select(1, Fn.split(separator, arn));
+}
+
+/**
+ * Outbound campaign resources: the contact-list bucket + sample list, the
+ * whisper and campaign contact flows, the agentless connectcampaignsv2 campaign,
+ * and the Connect -> ANI Lambda invoke permission.
+ */
+export class CampaignStack extends Stack {
+  constructor(scope: Construct, id: string, props: CampaignStackProps) {
+    super(scope, id, props);
+    const { config } = props;
+
+    // --- Cross-stack values from SSM ---
+    const instanceArn = ssm.StringParameter.valueForStringParameter(
+      this,
+      ssmParamPath(config, "connect/instance-arn"),
+    );
+    const instanceId = ssm.StringParameter.valueForStringParameter(
+      this,
+      ssmParamPath(config, "connect/instance-id"),
+    );
+    const queueArn = ssm.StringParameter.valueForStringParameter(
+      this,
+      ssmParamPath(config, "connect/queue-arn"),
+    );
+    const aniLookupArn = ssm.StringParameter.valueForStringParameter(
+      this,
+      ssmParamPath(config, "lambda/ani-lookup-arn"),
+    );
+    const sourcePhoneNumber = ssm.StringParameter.valueForStringParameter(
+      this,
+      ssmParamPath(config, "connect/source-phone-number"),
+    );
+    const defaultAni = ssm.StringParameter.valueForStringParameter(
+      this,
+      ssmParamPath(config, "connect/default-ani"),
+    );
+
+    // Claiming the outbound number and setting the fallback ANI are two separate
+    // manual console steps, so either value may still be the "TBD" placeholder
+    // independently of the other. Rather than publishing a non-E.164 value into
+    // resources that reject it, this stack drops only what depends on the value
+    // that is actually missing: the campaign's source phone number, and the
+    // whisper flow's fallback caller-ID action. Connect then falls back to the
+    // outbound caller ID of the queue behind the flow, so deploys stay green and
+    // the shortfall shows up at call time instead. Keeping the two conditions
+    // separate matters in both directions -- a set source number must not drag a
+    // placeholder ANI into the published flow, and a set ANI must still be used
+    // while the number is unclaimed. Both values are read at deploy time, so
+    // after setting them run the Deploy (dev) workflow manually to apply them --
+    // no code change needed. See docs/operators-manual.md.
+    const sourcePhoneNumberUnset = new CfnCondition(this, "SourcePhoneNumberUnset", {
+      expression: Fn.conditionEquals(sourcePhoneNumber, "TBD"),
+    });
+    const defaultAniUnset = new CfnCondition(this, "DefaultAniUnset", {
+      expression: Fn.conditionEquals(defaultAni, "TBD"),
+    });
+
+    // --- Contact list bucket + sample list (illustrative; loaded manually) ---
+    const contactBucket = new s3.Bucket(this, "ContactListBucket", {
+      bucketName: resourceName(config, "contact-list"),
+      encryption: s3.BucketEncryption.KMS_MANAGED,
+      enforceSSL: true,
+      versioned: true,
+      blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
+      removalPolicy: config.envName === "prod" ? RemovalPolicy.RETAIN : RemovalPolicy.DESTROY,
+      autoDeleteObjects: config.envName !== "prod",
+    });
+
+    new s3deploy.BucketDeployment(this, "SampleContacts", {
+      sources: [s3deploy.Source.asset(path.join(__dirname, "..", "..", "assets", "contacts"))],
+      destinationBucket: contactBucket,
+      destinationKeyPrefix: "contacts/",
+    });
+
+    // --- Whisper flow (ANI lookup + set caller id + greet + disconnect) ---
+    const whisperFlow = new connect.CfnContactFlow(this, "WhisperFlow", {
+      instanceArn,
+      name: resourceName(config, "whisper-flow"),
+      type: "OUTBOUND_WHISPER",
+      description: "Sets outbound ANI from OutboundIQ, greets, and disconnects.",
+      // Two pre-rendered variants; CloudFormation picks one at deploy time. The
+      // placeholder variant has no fallback caller-ID action at all, so a
+      // non-E.164 value can never reach a published flow.
+      content: Fn.conditionIf(
+        defaultAniUnset.logicalId,
+        buildWhisperFlowContent({ aniLookupArn }),
+        buildWhisperFlowContent({ aniLookupArn, defaultAni }),
+      ).toString(),
+    });
+
+    // --- Campaign flow (hands off to the whisper flow) ---
+    const campaignFlow = new connect.CfnContactFlow(this, "CampaignFlow", {
+      instanceArn,
+      name: resourceName(config, "campaign-flow"),
+      type: "CAMPAIGN",
+      description: "Outbound campaign flow.",
+      content: buildCampaignFlowContent({ whisperFlowArn: whisperFlow.attrContactFlowArn }),
+    });
+
+    // --- Allow Amazon Connect to invoke the ANI Lambda from the flow ---
+    new lambda.CfnPermission(this, "ConnectInvokeAniLambda", {
+      action: "lambda:InvokeFunction",
+      functionName: aniLookupArn,
+      principal: "connect.amazonaws.com",
+      sourceAccount: this.account,
+      sourceArn: instanceArn,
+    });
+
+    // Associate the ANI Lambda with the Connect instance. The CfnPermission
+    // above only authorizes invocation; without this association the contact
+    // flow's InvokeLambdaFunction action fails at runtime with the function not
+    // being available to the instance.
+    new connect.CfnIntegrationAssociation(this, "AniLambdaAssociation", {
+      instanceId: instanceArn,
+      integrationType: "LAMBDA_FUNCTION",
+      integrationArn: aniLookupArn,
+    });
+
+    // --- Agentless outbound campaign (connectcampaignsv2) ---
+    const campaign = new campaigns.CfnCampaign(this, "Campaign", {
+      name: resourceName(config, "campaign"),
+      connectInstanceId: instanceId,
+      channelSubtypeConfig: {
+        telephony: {
+          capacity: 1,
+          connectQueueId: idFromArn(queueArn, "/queue/"),
+          outboundMode: { agentlessConfig: {} },
+          defaultOutboundConfig: {
+            connectContactFlowId: idFromArn(campaignFlow.attrContactFlowArn, "/contact-flow/"),
+            // Optional property: omitted while unclaimed, which is valid because
+            // connectQueueId above supplies the caller ID instead.
+            connectSourcePhoneNumber: Fn.conditionIf(
+              sourcePhoneNumberUnset.logicalId,
+              Aws.NO_VALUE,
+              sourcePhoneNumber,
+            ).toString(),
+          },
+        },
+      },
+    });
+    // Contacts are loaded manually for the POC (no Customer Profiles segment).
+    campaign.node.addDependency(campaignFlow);
+
+    new ssm.StringParameter(this, "CampaignArnParam", {
+      parameterName: ssmParamPath(config, "campaign/campaign-arn"),
+      stringValue: campaign.attrArn,
+    });
+
+    // Surfaces whether this deploy applied the two manual call settings, so the
+    // state is visible in the stack outputs without querying SSM.
+    new CfnOutput(this, "SourcePhoneNumberStatus", {
+      description: "Whether the campaign deployed with a claimed outbound source phone number.",
+      value: Fn.conditionIf(
+        sourcePhoneNumberUnset.logicalId,
+        "unset - campaign uses the queue caller ID; claim a number, set connect/source-phone-number, then re-run Deploy (dev)",
+        sourcePhoneNumber,
+      ).toString(),
+    });
+    new CfnOutput(this, "DefaultAniStatus", {
+      description: "Whether the whisper flow deployed with a fallback caller-ID action.",
+      value: Fn.conditionIf(
+        defaultAniUnset.logicalId,
+        "unset - whisper flow has no fallback caller ID; set connect/default-ani, then re-run Deploy (dev)",
+        defaultAni,
+      ).toString(),
+    });
+  }
+}

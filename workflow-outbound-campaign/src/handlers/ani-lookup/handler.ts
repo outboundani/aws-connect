@@ -1,0 +1,115 @@
+import type { ConnectContactFlowEvent } from "aws-lambda";
+import { assignAni } from "../../common/outboundiqClient";
+import { outboundCampaignId } from "../../common/campaignIds";
+import { ApiTimeoutError, AuthenticationError, MalformedResponseError } from "../../common/errors";
+import { Logger } from "../../common/logger";
+import { emitMetric, standardDimensions } from "../../common/metrics";
+
+const HANDLER = "ani-lookup";
+const DIMENSIONS = standardDimensions(HANDLER);
+
+/**
+ * Response returned to the Amazon Connect contact flow. Connect requires a flat
+ * map of string values. The flow reads `outbound_ani` to set the outbound
+ * caller ID, and uses `status` to route to the Default-ANI fallback branch.
+ */
+export interface AniLookupResult {
+  outbound_ani: string;
+  status: "assigned" | "fallback";
+}
+
+function readAttribute(event: ConnectContactFlowEvent, key: string): string | undefined {
+  const params = event.Details.Parameters ?? {};
+  const attrs = event.Details.ContactData.Attributes ?? {};
+  const value = params[key] ?? attrs[key];
+  return value ? String(value) : undefined;
+}
+
+/**
+ * Extracts the Connect instance id from an instance ARN
+ * (`arn:aws:connect:<region>:<account>:instance/<id>`). Returns `undefined`
+ * when the ARN is missing or does not contain an `instance/` segment.
+ */
+function instanceIdFromArn(instanceArn: string | undefined): string | undefined {
+  if (!instanceArn) {
+    return undefined;
+  }
+  const marker = "instance/";
+  const index = instanceArn.lastIndexOf(marker);
+  if (index === -1) {
+    return undefined;
+  }
+  const id = instanceArn.slice(index + marker.length).trim();
+  return id || undefined;
+}
+
+/**
+ * Amazon Connect flow-invoke handler. Looks up the preferred outbound ANI for
+ * the prospect via OutboundIQ and returns it to the whisper flow. On any API
+ * failure it returns a `fallback` status so the flow applies the default ANI.
+ */
+export async function handler(event: ConnectContactFlowEvent): Promise<AniLookupResult> {
+  const contactId = event.Details.ContactData.ContactId;
+  const log = new Logger({ handler: HANDLER, request_id: contactId });
+  const started = Date.now();
+  log.info("ani-lookup invoked");
+
+  const prospectPhone =
+    readAttribute(event, "prospect_phone") ??
+    event.Details.ContactData.CustomerEndpoint?.Address ??
+    "";
+  const prospectZip = readAttribute(event, "prospect_zip");
+
+  if (!prospectPhone) {
+    log.error("no prospect phone number available on contact");
+    emitMetric("MalformedResponse", 1, "Count", DIMENSIONS);
+    return { outbound_ani: "", status: "fallback" };
+  }
+
+  const instanceId = instanceIdFromArn(event.Details.ContactData.InstanceARN);
+  if (!instanceId) {
+    log.warning("no Connect instance id on contact; using API key default campaign");
+  }
+  const dialerCampaign = instanceId ? outboundCampaignId(instanceId) : undefined;
+
+  try {
+    const result = await assignAni({
+      prospectPhone,
+      prospectZip,
+      dialerCampaign,
+      realTime: true,
+      e164: true,
+    });
+
+    if (result.success && result.ani) {
+      emitMetric("AniAssignedSuccess", 1, "Count", DIMENSIONS);
+      log.info("ani assigned", { elapsed_ms: Date.now() - started });
+      return { outbound_ani: result.ani, status: "assigned" };
+    }
+
+    log.warning("no ani assigned by outboundiq", { message: result.message });
+    emitMetric("NoAniAvailable", 1, "Count", DIMENSIONS);
+    return { outbound_ani: "", status: "fallback" };
+  } catch (error) {
+    recordFailure(error, log);
+    return { outbound_ani: "", status: "fallback" };
+  }
+}
+
+function recordFailure(error: unknown, log: Logger): void {
+  if (error instanceof ApiTimeoutError) {
+    log.error("outboundiq timeout", { error: error.message });
+    emitMetric("ApiTimeout", 1, "Count", DIMENSIONS);
+  } else if (error instanceof AuthenticationError) {
+    log.error("outboundiq auth failure", { error: error.message });
+    emitMetric("AuthFailure", 1, "Count", DIMENSIONS);
+  } else if (error instanceof MalformedResponseError) {
+    log.error("outboundiq malformed response", { error: error.message });
+    emitMetric("MalformedResponse", 1, "Count", DIMENSIONS);
+  } else {
+    log.error("outboundiq request failed", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    emitMetric("ApiError", 1, "Count", DIMENSIONS);
+  }
+}

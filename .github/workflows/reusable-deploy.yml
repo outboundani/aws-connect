@@ -1,0 +1,91 @@
+name: Reusable CDK deploy
+
+on:
+  workflow_call:
+    inputs:
+      component:
+        description: Component directory containing the CDK app to deploy.
+        required: true
+        type: string
+      environment:
+        description: Target environment (GitHub environment + CDK context).
+        required: false
+        default: dev
+        type: string
+      ref:
+        description: >-
+          Git ref/SHA to check out and deploy. Leave empty to use the ref that
+          triggered the caller. The deploy pipeline passes the exact commit CI
+          validated so a later push cannot deploy an unvalidated commit.
+        required: false
+        default: ""
+        type: string
+    # Configuration variables consumed here. All are set at the repository
+    # level; an environment-scoped variable of the same name takes precedence,
+    # which is how a future non-dev environment would target another account.
+    #   vars.AWS_ROLE_ARN     - the infra-cicd deploy role ARN (required; the
+    #                           Preflight step fails fast when it is unset)
+    #   vars.AWS_REGION       - target region (optional, defaults to us-east-1)
+    #   vars.ALARM_SNS_EMAIL  - alarm topic subscriber (optional; infra-lambdas)
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  deploy:
+    name: Deploy ${{ inputs.component }}
+    runs-on: ubuntu-latest
+    # Amazon Connect resources and custom resources can hang service-side; fail
+    # fast rather than burning the 6h GitHub default.
+    timeout-minutes: 45
+    environment: ${{ inputs.environment }}
+    steps:
+      # Without this the run reaches configure-aws-credentials and fails with an
+      # opaque "credentials could not be loaded", on every merge, until an
+      # operator sets the variable. Fail immediately naming the missing step.
+      - name: Preflight
+        shell: bash
+        env:
+          AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
+        run: |
+          if [ -z "$AWS_ROLE_ARN" ]; then
+            echo "::error title=AWS_ROLE_ARN is not set::Deploy cannot assume a role."
+            echo "Set the repository-level AWS_ROLE_ARN variable to the DeployRoleArn"
+            echo "output of the infra-cicd stack, then re-run. See docs/deployment-runbook.md"
+            echo "section 1 (One-time CI/CD bootstrap), step 2."
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: ${{ inputs.component }}/package-lock.json
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
+      - name: Install outbound-campaign runtime deps (for infra-lambdas)
+        if: inputs.component == 'infra-lambdas'
+        working-directory: workflow-outbound-campaign
+        run: npm ci
+      - name: Install number-import runtime deps (for infra-lambdas)
+        if: inputs.component == 'infra-lambdas'
+        working-directory: workflow-outboundiq-number-import
+        run: npm ci
+      - name: Install
+        working-directory: ${{ inputs.component }}
+        run: npm ci
+      - name: CDK deploy
+        working-directory: ${{ inputs.component }}
+        # ALARM_SNS_EMAIL is optional: unset simply leaves the alarm topic without
+        # a subscriber (infra-lambdas). A malformed value is dropped with a synth
+        # warning rather than failing the deploy; see the stack's
+        # AlarmSubscriptionStatus output.
+        env:
+          ALARM_SNS_EMAIL: ${{ vars.ALARM_SNS_EMAIL }}
+        run: npx cdk deploy --all --require-approval never --context environment=${{ inputs.environment }}

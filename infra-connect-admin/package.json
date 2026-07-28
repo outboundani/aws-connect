@@ -1,0 +1,38 @@
+{
+  "name": "infra-connect-admin",
+  "version": "0.1.0",
+  "private": true,
+  "description": "CDK app for Amazon Connect administration: hours of operation, queue, routing profile, security profile, and a sample agent.",
+  "bin": {
+    "infra-connect-admin": "bin/app.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "synth": "cdk synth",
+    "diff": "cdk diff",
+    "deploy": "cdk deploy",
+    "lint": "eslint bin/ lib/ test/ --ext .ts",
+    "lint:fix": "eslint bin/ lib/ test/ --ext .ts --fix",
+    "format": "prettier --write \"{bin,lib,test}/**/*.ts\"",
+    "format:check": "prettier --check \"{bin,lib,test}/**/*.ts\"",
+    "typecheck": "tsc --noEmit",
+    "test": "jest"
+  },
+  "dependencies": {
+    "aws-cdk-lib": "^2.160.0",
+    "constructs": "^10.3.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.11.1",
+    "@types/jest": "^29.5.13",
+    "@types/node": "^20.16.10",
+    "aws-cdk": "^2.160.0",
+    "eslint": "^9.11.1",
+    "jest": "^29.7.0",
+    "prettier": "^3.3.3",
+    "ts-jest": "^29.2.5",
+    "ts-node": "^10.9.2",
+    "typescript": "^5.6.2",
+    "typescript-eslint": "^8.8.0"
+  }
+}
