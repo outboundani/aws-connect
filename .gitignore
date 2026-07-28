@@ -1,0 +1,54 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+*.egg-info/
+
+# Node / TypeScript
+node_modules/
+dist/
+build/
+out/
+coverage/
+*.tsbuildinfo
+.eslintcache
+.npm/
+*.tgz
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# CDK
+cdk.out/
+.cdk.staging/
+# cdk.context.json is intentionally committed (AWS guidance) for reproducible context lookups.
+
+# Lambda / esbuild bundling artifacts
+*.zip
+
+# OS / editor
+.DS_Store
+Thumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+*.swp
+*~
+.idea/
+.vscode/
+
+# Secrets / local env
+.env
+.env.*
+!.env.example
+*.local
+*.pem
+*.key
+.aws/

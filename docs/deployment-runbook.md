@@ -1,0 +1,189 @@
+# Deployment Runbook
+
+End-to-end procedure for standing up (and operating) the OutboundIQ x Amazon
+Connect POC in an environment (examples use `dev`). This complements the
+[Operators Manual](operators-manual.md), which is the reference for every SSM
+parameter. Read the redeploy caveat there before setting manual values.
+
+## 0. Prerequisites
+
+- Node.js 20+ and npm.
+- AWS credentials for the target account (the account/region resolve from
+  `CDK_DEFAULT_ACCOUNT` / `CDK_DEFAULT_REGION`; see each app's
+  `lib/config/environments.ts`).
+- CDK-bootstrapped account/region (`npx cdk bootstrap`).
+
+## 1. One-time CI/CD bootstrap
+
+1. Deploy `infra-cicd`: `cd infra-cicd && npx cdk deploy --require-approval never`.
+   GitHub org/repo and the immutable OIDC subject IDs default to this repository;
+   see the [infra-cicd README](../infra-cicd/README.md) to deploy for another repo.
+2. Set the **repository-level** `AWS_ROLE_ARN` (and optional `AWS_REGION`) GitHub
+   Actions variable to the emitted `DeployRoleArn`. Environment-scoped variables
+   override repository-level ones, so keep these at the repo level unless you add
+   non-dev environments.
+3. Run the **Validate OIDC Connection** workflow (`workflow_dispatch`) and confirm
+   it passes before deploying any stacks.
+4. In GitHub repo settings, configure branch protection on `main` to require the
+   **`CI gate`** status check (not the dynamic `Build` matrix jobs). The deploy
+   pipeline runs only after `CI` succeeds on `main` (`workflow_run` gate), so a
+   required, passing CI gate is what prevents broken code from deploying.
+
+## 2. Deploy the stacks (dependency order)
+
+Deploy in this order (the `deploy-dev.yml` pipeline enforces it and stops the
+chain if a stack fails; for a local deploy use `make deploy` or the per-app
+commands):
+
+`infra-connect` -> `infra-connect-admin` -> `infra-lambdas` -> `infra-campaign`
+
+**No AWS configuration has to be in place first.** All four stacks deploy green on
+an empty account, so the pipeline can run on every merge from day one. Two things
+make that true:
+
+- `infra-connect` onboards the instance to outbound campaigns itself (a custom
+  resource calling `StartInstanceOnboardingJob`). This is not optional
+  configuration: without it neither contact flow nor the campaign can be created.
+  It is asynchronous and nothing waits for it; the two stacks deploying in between
+  supply the wait. See the onboarding limitations in section 7.
+- `infra-campaign` gates each manual call setting on its own condition, so all four
+  combinations deploy. While `connect/source-phone-number` is `TBD` the campaign is
+  created with no source phone number (valid, because the queue supplies the caller
+  ID). Independently, while `connect/default-ani` is `TBD` the whisper flow is
+  published without its fallback caller-ID action, so a placeholder can never reach
+  a published flow — and setting only one of the two still applies that one.
+
+The consequence is that an unconfigured deployment fails at **call time**, not at
+deploy time: calls use the queue's outbound caller ID, and the Lambdas reject the
+`CHANGE_ME` API key.
+
+## 3. Manual configuration (apply whenever ready)
+
+None of these block a deploy. See the [Operators Manual](operators-manual.md) for
+the full inventory and CLI syntax.
+
+1. **OutboundIQ API key** (Secrets Manager, seeded `CHANGE_ME` — runtime rejects
+   the placeholder):
+   ```bash
+   aws secretsmanager put-secret-value \
+     --secret-id dev-connect-poc-outboundiq-api-key --secret-string '<key>'
+   ```
+   Takes effect within the cache TTL (~5m); no redeploy.
+2. **Claim a phone number** in the Connect console, then set
+   `connect/source-phone-number` and `connect/default-ani` (both E.164). They are
+   independent — setting one without the other is fine and still applies the one you
+   set. Both are read at deploy time, so afterwards run the **Deploy (dev)** workflow
+   via `workflow_dispatch` to apply them — it deploys all four stacks and needs no
+   code change. Confirm via the `SourcePhoneNumberStatus` and `DefaultAniStatus`
+   outputs on the campaign stack.
+3. **Alarm subscription**: set the `ALARM_SNS_EMAIL` repository variable and the
+   next deploy creates the subscription. Confirm it from the email AWS sends. A value
+   that is not a single valid address is ignored with a synth warning rather than
+   failing the deploy — check the `AlarmSubscriptionStatus` output on the lambdas
+   stack to see which happened. To add one without a deploy:
+   ```bash
+   aws sns subscribe \
+     --topic-arn arn:aws:sns:<region>:<account>:dev-connect-poc-lambda-alarms \
+     --protocol email --notification-endpoint you@example.com
+   ```
+
+> Contact events: Amazon Connect publishes `Amazon Connect Contact Event` to the
+> account default EventBridge bus automatically — there is **no** enablement
+> step. Delivery is best-effort, so the post-call pipeline may occasionally miss
+> a disconnect; the EventBridge target DLQ captures delivered-but-failed events.
+
+## 4. Load contacts and import numbers
+
+1. **Load contacts** into the campaign (console/API); the S3 sample list is
+   illustrative only.
+2. **Import numbers into OutboundIQ**: invoke the `number-import` Lambda (manual
+   trigger). Start with a dry run to preview, then run for real:
+   - `{ "dryRun": true }` — fetch/map only, no OutboundIQ writes.
+   - `{}` — import all claimed numbers for `CONNECT_INSTANCE_ID`.
+   The invocation **fails** (Lambda `Errors` alarm fires) on missing instance
+   id, campaign-ensure failure, list failure, or any per-number error; the full
+   summary is logged first. A clean run returns the summary object.
+
+## 5. Smoke test / post-deploy verification
+
+- **Campaigns onboarding**: `aws connectcampaignsv2
+  get-instance-onboarding-job-status --connect-instance-id <instance-id>` — expect
+  `SUCCEEDED`. Verify this first; the campaign stack depends on it.
+- **SSM**: `aws ssm get-parameters-by-path --path /dev/connect-poc --recursive
+  --query "Parameters[].{Name:Name,Value:Value}" --output table` — confirm no
+  `TBD`/`CHANGE_ME` remain. Until they are set the deploy is still green but calls
+  use the queue's caller ID and OutboundIQ calls are rejected. The campaign stack's
+  `SourcePhoneNumberStatus` and `DefaultAniStatus` outputs report the same thing per
+  setting, as applied by the last deploy.
+- **ANI lookup**: place (or simulate) an outbound campaign call and confirm the
+  whisper flow sets the ANI; check the `ani-lookup` logs and the
+  `AniAssignedSuccess` metric.
+- **Post-call -> reporting**: after a call disconnects, confirm a message flows
+  through the post-call SQS queue and the `reporting` Lambda posts to
+  `/dials` (`ItemsProcessed` metric, no DLQ growth).
+
+## 6. Monitoring
+
+Alarms (SNS-backed) cover: per-Lambda `Errors`; `ani-lookup` p99 duration
+(>6.4s); post-call DLQ depth; and custom metric alarms for `ani-lookup`
+(`ApiTimeout`, `AuthFailure`), `reporting` (`AuthFailure`, `MalformedResponse`),
+and `number-import` (`AuthFailure`). Logs are structured JSON — query with
+CloudWatch Logs Insights on `contactId` / `dial_id`.
+
+## 7. Rollback and recovery
+
+- **Failed deploy**: CloudFormation auto-rolls back a failed stack update. To
+  revert an applied change, revert the offending commit on `main` (CI + deploy
+  re-run) or `cd <app> && npx cdk deploy` from the previous commit. Re-apply any
+  manual SSM/secret values afterward (redeploying a stack resets its seeded
+  parameters — see the Operators Manual redeploy caveat).
+- **Failed campaigns onboarding**: `StartInstanceOnboardingJob` returns HTTP 200 with
+  the outcome in the body, so a failed onboarding leaves `infra-connect` green. Check
+  the stack's `CampaignsOnboardingStatus` output after a deploy; `FAILED` there is the
+  signal to act. Once failed, the API replays that status for 14 days from the first
+  attempt, so the job must be deleted before it can be retried.
+
+  Recovery is manual, and **redeploying is not enough**: CloudFormation does not
+  re-invoke a custom resource whose properties have not changed, so a deploy of an
+  otherwise-unmodified `infra-connect` never calls `StartInstanceOnboardingJob` again.
+  Read the failure code, fix the underlying cause (typically `IAM_ACCESS_DENIED` or
+  `EVENT_BRIDGE_ACCESS_DENIED`), then delete and restart the job explicitly:
+  ```bash
+  aws connectcampaignsv2 get-instance-onboarding-job-status \
+    --connect-instance-id <instance-id>
+  aws connectcampaignsv2 delete-instance-onboarding-job \
+    --connect-instance-id <instance-id>
+  aws connectcampaignsv2 start-instance-onboarding-job \
+    --connect-instance-id <instance-id> --encryption-config enabled=false
+  ```
+  Confirm with `get-instance-onboarding-job-status` that it reaches `SUCCEEDED`.
+- **Post-call DLQ replay**: if the `post-call` DLQ has messages (alarm fired),
+  inspect them, fix the downstream cause (e.g. OutboundIQ auth/endpoint), then
+  redrive from the DLQ back to the source queue (SQS console "Start DLQ redrive"
+  or `aws sqs` receive/send). The `reporting` handler is idempotent-friendly via
+  `dial_id`.
+- **Contact-event DLQ**: delivered-but-failed EventBridge events land in the
+  `dev-connect-poc-connect-contact-event-dlq` queue; inspect and re-drive the
+  same way after fixing the post-call Lambda.
+- **Secret/URL repoint**: rotate the API key or repoint `outboundiq/api-base-url`
+  in place; runtime picks it up within the cache TTL (~60s SSM, ~5m secret) with
+  no redeploy.
+
+### Known onboarding limitations
+
+Two accepted gaps in how `infra-connect` handles outbound-campaigns onboarding. Both
+would be closed by replacing the `AwsCustomResource` with a `custom_resources.Provider`
+whose `isCompleteHandler` polls `GetInstanceOnboardingJobStatus`.
+
+1. **Recovery is manual.** Nothing deletes a `FAILED` job automatically, so the
+   14-day replay window has to be cleared by hand using the commands above. The
+   custom resource's IAM policy is kept in step with the onboarding policy AWS
+   documents, which is what makes the two preventable failure codes
+   (`IAM_ACCESS_DENIED`, `EVENT_BRIDGE_ACCESS_DENIED`) unlikely in the first place —
+   but the remaining codes (quota, KMS, internal) can still occur.
+2. **Nothing waits for `IN_PROGRESS` to reach `SUCCEEDED`.** The wait comes only from
+   `infra-connect-admin` and `infra-lambdas` deploying in between. Because
+   `deploy-dev.yml` deploys just the changed components, a change touching only
+   `infra-connect/` and `infra-campaign/` skips both middle jobs and lets
+   `infra-campaign` race an in-progress onboarding. If that happens, re-run the
+   **Deploy (dev)** workflow once onboarding reports `SUCCEEDED`.

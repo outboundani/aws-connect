@@ -1,0 +1,110 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  # dorny/paths-filter reads the PR's changed files via the GitHub API.
+  pull-requests: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    name: Detect changed components
+    runs-on: ubuntu-latest
+    outputs:
+      components: ${{ steps.filter.outputs.changes }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          # Each key is a component. infra-lambdas also rebuilds when the bundled
+          # workflow handler code changes.
+          filters: |
+            workflow-outbound-campaign:
+              - 'workflow-outbound-campaign/**'
+            workflow-outboundiq-number-import:
+              - 'workflow-outboundiq-number-import/**'
+            infra-lambdas:
+              - 'infra-lambdas/**'
+              - 'workflow-outbound-campaign/**'
+              - 'workflow-outboundiq-number-import/**'
+            infra-connect:
+              - 'infra-connect/**'
+            infra-connect-admin:
+              - 'infra-connect-admin/**'
+            infra-campaign:
+              - 'infra-campaign/**'
+            infra-cicd:
+              - 'infra-cicd/**'
+
+  build:
+    name: Build ${{ matrix.component }}
+    needs: changes
+    if: needs.changes.outputs.components != '[]'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        component: ${{ fromJSON(needs.changes.outputs.components) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: ${{ matrix.component }}/package-lock.json
+      # infra-lambdas bundles the workflow handlers at synth, so it needs each
+      # workflow component's dependencies (esbuild, zod, aws-sdk) installed too.
+      - name: Install outbound-campaign runtime deps (for infra-lambdas)
+        if: matrix.component == 'infra-lambdas'
+        working-directory: workflow-outbound-campaign
+        run: npm ci
+      - name: Install number-import runtime deps (for infra-lambdas)
+        if: matrix.component == 'infra-lambdas'
+        working-directory: workflow-outboundiq-number-import
+        run: npm ci
+      - name: Install
+        working-directory: ${{ matrix.component }}
+        run: npm ci
+      - name: Typecheck
+        working-directory: ${{ matrix.component }}
+        run: npm run typecheck
+      - name: Lint
+        working-directory: ${{ matrix.component }}
+        run: npm run lint -- --max-warnings 0
+      - name: Format check
+        working-directory: ${{ matrix.component }}
+        run: npm run format:check
+      - name: Test
+        working-directory: ${{ matrix.component }}
+        run: npm test
+      # Synth validates the CDK app assembles into a template with no AWS access.
+      # The workflow-* components are runtime code only (no CDK app).
+      - name: Synth
+        if: matrix.component != 'workflow-outbound-campaign' && matrix.component != 'workflow-outboundiq-number-import'
+        working-directory: ${{ matrix.component }}
+        run: npx cdk synth --quiet --context environment=dev
+
+  # Single required status check for branch protection. The build matrix is
+  # dynamic (and skipped when no component changed), so gate on this instead.
+  ci-gate:
+    name: CI gate
+    needs: build
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify build result
+        run: |
+          if [ "${{ needs.build.result }}" = "failure" ] || [ "${{ needs.build.result }}" = "cancelled" ]; then
+            echo "build job did not succeed: ${{ needs.build.result }}"
+            exit 1
+          fi
+          echo "CI gate passed (build result: ${{ needs.build.result }})"
