@@ -52,29 +52,13 @@ export class CampaignStack extends Stack {
       this,
       ssmParamPath(config, "connect/source-phone-number"),
     );
-    const defaultAni = ssm.StringParameter.valueForStringParameter(
-      this,
-      ssmParamPath(config, "connect/default-ani"),
-    );
-
-    // Claiming the outbound number and setting the fallback ANI are two separate
-    // manual console steps, so either value may still be the "TBD" placeholder
-    // independently of the other. Rather than publishing a non-E.164 value into
-    // resources that reject it, this stack drops only what depends on the value
-    // that is actually missing: the campaign's source phone number, and the
-    // whisper flow's fallback caller-ID action. Connect then falls back to the
-    // outbound caller ID of the queue behind the flow, so deploys stay green and
-    // the shortfall shows up at call time instead. Keeping the two conditions
-    // separate matters in both directions -- a set source number must not drag a
-    // placeholder ANI into the published flow, and a set ANI must still be used
-    // while the number is unclaimed. Both values are read at deploy time, so
-    // after setting them run the Deploy (dev) workflow manually to apply them --
-    // no code change needed. See docs/operators-manual.md.
+    // The outbound phone number is a manual console step and may still be the
+    // "TBD" placeholder. Rather than publishing that into the campaign resource,
+    // the condition below drops it when unset so Connect falls back to the
+    // queue's outbound caller ID. After claiming a number, set
+    // connect/source-phone-number and re-run Deploy (dev). See docs/operators-manual.md.
     const sourcePhoneNumberUnset = new CfnCondition(this, "SourcePhoneNumberUnset", {
       expression: Fn.conditionEquals(sourcePhoneNumber, "TBD"),
-    });
-    const defaultAniUnset = new CfnCondition(this, "DefaultAniUnset", {
-      expression: Fn.conditionEquals(defaultAni, "TBD"),
     });
 
     // --- Contact list bucket + sample list (illustrative; loaded manually) ---
@@ -103,11 +87,7 @@ export class CampaignStack extends Stack {
       // Two pre-rendered variants; CloudFormation picks one at deploy time. The
       // placeholder variant has no fallback caller-ID action at all, so a
       // non-E.164 value can never reach a published flow.
-      content: Fn.conditionIf(
-        defaultAniUnset.logicalId,
-        buildWhisperFlowContent({ aniLookupArn }),
-        buildWhisperFlowContent({ aniLookupArn, defaultAni }),
-      ).toString(),
+      content: buildWhisperFlowContent({ aniLookupArn }),
     });
 
     // --- Campaign flow (hands off to the whisper flow) ---
@@ -176,14 +156,6 @@ export class CampaignStack extends Stack {
         sourcePhoneNumberUnset.logicalId,
         "unset - campaign uses the queue caller ID; claim a number, set connect/source-phone-number, then re-run Deploy (dev)",
         sourcePhoneNumber,
-      ).toString(),
-    });
-    new CfnOutput(this, "DefaultAniStatus", {
-      description: "Whether the whisper flow deployed with a fallback caller-ID action.",
-      value: Fn.conditionIf(
-        defaultAniUnset.logicalId,
-        "unset - whisper flow has no fallback caller ID; set connect/default-ani, then re-run Deploy (dev)",
-        defaultAni,
       ).toString(),
     });
   }
