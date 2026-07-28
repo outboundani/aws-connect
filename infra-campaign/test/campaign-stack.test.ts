@@ -38,7 +38,7 @@ describe("CampaignStack", () => {
   it("whisper flow invokes the ANI Lambda with correct parameters", () => {
     const flows = template.findResources("AWS::Connect::ContactFlow");
     const whisper = Object.values(flows).find((r) => r.Properties.Type === "OUTBOUND_WHISPER");
-    const content = whisper?.Properties.Content as string;
+    const content = JSON.stringify(whisper?.Properties.Content);
     expect(content).toContain("InvokeLambdaFunction");
     expect(content).toContain("SYNCHRONOUS");
     expect(content).toContain("STRING_MAP");
@@ -48,7 +48,7 @@ describe("CampaignStack", () => {
   it("whisper flow does not contain invalid action types", () => {
     const flows = template.findResources("AWS::Connect::ContactFlow");
     const whisper = Object.values(flows).find((r) => r.Properties.Type === "OUTBOUND_WHISPER");
-    const content = whisper?.Properties.Content as string;
+    const content = JSON.stringify(whisper?.Properties.Content);
     expect(content).not.toContain("DisconnectParticipant");
     expect(content).not.toContain("MessageParticipant");
   });
