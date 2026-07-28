@@ -11,25 +11,18 @@ export interface CampaignFlowTokens {
 }
 
 const IDS = {
-  logging: "10000000-0000-4000-8000-000000000001",
-  disconnect: "10000000-0000-4000-8000-000000000002",
+  disconnect: "10000000-0000-4000-8000-000000000001",
 } as const;
 
 export function buildCampaignFlowContent(_tokens: CampaignFlowTokens): string {
   const flow = {
     Version: "2019-10-30",
-    StartAction: IDS.logging,
+    StartAction: IDS.disconnect,
     Metadata: {
       EntryPointPosition: { X: 20, Y: 20 },
       ActionMetadata: {},
     },
     Actions: [
-      {
-        Identifier: IDS.logging,
-        Type: "UpdateFlowLoggingBehavior",
-        Parameters: { FlowLoggingBehavior: "Enabled" },
-        Transitions: { NextAction: IDS.disconnect },
-      },
       {
         Identifier: IDS.disconnect,
         Type: "EndFlowExecution",
