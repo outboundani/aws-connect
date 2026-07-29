@@ -1,6 +1,14 @@
 import * as path from "path";
 import { Construct } from "constructs";
-import { Aws, CfnCondition, CfnOutput, Fn, RemovalPolicy, Stack, StackProps } from "aws-cdk-lib";
+import {
+  CfnCondition,
+  CfnOutput,
+  CfnResource,
+  Fn,
+  RemovalPolicy,
+  Stack,
+  StackProps,
+} from "aws-cdk-lib";
 import * as connect from "aws-cdk-lib/aws-connect";
 import * as campaigns from "aws-cdk-lib/aws-connectcampaignsv2";
 import * as lambda from "aws-cdk-lib/aws-lambda";
@@ -59,6 +67,13 @@ export class CampaignStack extends Stack {
     // connect/source-phone-number and re-run Deploy (dev). See docs/operators-manual.md.
     const sourcePhoneNumberUnset = new CfnCondition(this, "SourcePhoneNumberUnset", {
       expression: Fn.conditionEquals(sourcePhoneNumber, "TBD"),
+    });
+    // Gate: campaign resource is only created once a real number is supplied.
+    // While the number is TBD the deploy stays green — the flows, bucket, and
+    // Lambda wiring all deploy normally so the environment is ready to go the
+    // moment the number is claimed and the SSM parameter is updated.
+    const sourcePhoneNumberSet = new CfnCondition(this, "SourcePhoneNumberSet", {
+      expression: Fn.conditionNot(Fn.conditionEquals(sourcePhoneNumber, "TBD")),
     });
 
     // --- Contact list bucket + sample list (illustrative; loaded manually) ---
@@ -119,6 +134,9 @@ export class CampaignStack extends Stack {
     });
 
     // --- Agentless outbound campaign (connectcampaignsv2) ---
+    // Gated on SourcePhoneNumberSet: skipped while the number is TBD so the
+    // deploy stays green. Once a number is claimed, update the SSM parameter
+    // and re-run Deploy (dev) — no code change needed.
     const campaign = new campaigns.CfnCampaign(this, "Campaign", {
       name: resourceName(config, "campaign"),
       connectInstanceId: instanceId,
@@ -129,32 +147,26 @@ export class CampaignStack extends Stack {
           outboundMode: { agentlessConfig: {} },
           defaultOutboundConfig: {
             connectContactFlowId: idFromArn(campaignFlow.attrContactFlowArn, "/contact-flow/"),
-            // Optional property: omitted while unclaimed, which is valid because
-            // connectQueueId above supplies the caller ID instead.
-            connectSourcePhoneNumber: Fn.conditionIf(
-              sourcePhoneNumberUnset.logicalId,
-              Aws.NO_VALUE,
-              sourcePhoneNumber,
-            ).toString(),
+            connectSourcePhoneNumber: sourcePhoneNumber,
           },
         },
       },
     });
-    // Contacts are loaded manually for the POC (no Customer Profiles segment).
+    campaign.cfnOptions.condition = sourcePhoneNumberSet;
     campaign.node.addDependency(campaignFlow);
 
-    new ssm.StringParameter(this, "CampaignArnParam", {
+    const campaignArnParam = new ssm.StringParameter(this, "CampaignArnParam", {
       parameterName: ssmParamPath(config, "campaign/campaign-arn"),
       stringValue: campaign.attrArn,
     });
+    campaignArnParam.node.addDependency(campaign);
+    (campaignArnParam.node.defaultChild as CfnResource).cfnOptions.condition = sourcePhoneNumberSet;
 
-    // Surfaces whether this deploy applied the two manual call settings, so the
-    // state is visible in the stack outputs without querying SSM.
     new CfnOutput(this, "SourcePhoneNumberStatus", {
-      description: "Whether the campaign deployed with a claimed outbound source phone number.",
+      description: "Whether the campaign was created (requires a claimed phone number in SSM).",
       value: Fn.conditionIf(
         sourcePhoneNumberUnset.logicalId,
-        "unset - campaign uses the queue caller ID; claim a number, set connect/source-phone-number, then re-run Deploy (dev)",
+        "pending - set /dev-connect-poc/connect/source-phone-number and re-run Deploy (dev) to create the campaign",
         sourcePhoneNumber,
       ).toString(),
     });
