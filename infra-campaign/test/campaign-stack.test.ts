@@ -76,21 +76,15 @@ describe("CampaignStack", () => {
     });
   });
 
-  it("omits the campaign source phone number while it is still 'TBD'", () => {
-    template.hasCondition("SourcePhoneNumberUnset", {
-      "Fn::Equals": Match.arrayWith(["TBD"]),
+  it("gates the campaign resource on the phone number being set", () => {
+    // The campaign itself is skipped when the number is TBD, keeping deploys
+    // green. Once the SSM parameter is updated, a redeploy creates the campaign.
+    template.hasCondition("SourcePhoneNumberSet", {
+      "Fn::Not": Match.arrayWith([{ "Fn::Equals": Match.arrayWith(["TBD"]) }]),
     });
-    template.hasResourceProperties("AWS::ConnectCampaignsV2::Campaign", {
-      ChannelSubtypeConfig: {
-        Telephony: Match.objectLike({
-          DefaultOutboundConfig: Match.objectLike({
-            ConnectSourcePhoneNumber: {
-              "Fn::If": Match.arrayWith(["SourcePhoneNumberUnset", { Ref: "AWS::NoValue" }]),
-            },
-          }),
-        }),
-      },
-    });
+    const campaigns = template.findResources("AWS::ConnectCampaignsV2::Campaign");
+    const campaign = Object.values(campaigns)[0] as { Condition?: string };
+    expect(campaign?.Condition).toBe("SourcePhoneNumberSet");
   });
 
   it("deploys the sample contact list", () => {
