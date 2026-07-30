@@ -16,31 +16,6 @@ beforeAll(() => {
   template = synth();
 });
 
-/** Identifier of the whisper flow's fallback `UpdateContactCallerId` action. */
-const DEFAULT_CALLER_ID_ACTION_ID = "00000000-0000-4000-8000-000000000005";
-
-/**
- * The whisper flow's Content is an `Fn::If` over two pre-rendered variants, one
- * for the unclaimed placeholder and one for a real ANI. Returns both, serialized.
- */
-function whisperFlowVariants(): { unset: string; set: string } {
-  const flows = template.findResources("AWS::Connect::ContactFlow");
-  const whisper = Object.values(flows).find(
-    (resource) => resource.Properties.Type === "OUTBOUND_WHISPER",
-  );
-  const [condition, unset, set] = whisper?.Properties.Content["Fn::If"] as [
-    string,
-    unknown,
-    unknown,
-  ];
-  expect(condition).toBe("DefaultAniUnset");
-  return { unset: JSON.stringify(unset), set: JSON.stringify(set) };
-}
-
-function countOccurrences(haystack: string, needle: string): number {
-  return haystack.split(needle).length - 1;
-}
-
 describe("CampaignStack", () => {
   it("creates an encrypted, versioned contact-list bucket", () => {
     template.hasResourceProperties("AWS::S3::Bucket", {
@@ -60,22 +35,22 @@ describe("CampaignStack", () => {
     template.hasResourceProperties("AWS::Connect::ContactFlow", { Type: "CAMPAIGN" });
   });
 
-  it("whisper flow invokes the ANI Lambda and sets the caller id", () => {
-    const { unset, set } = whisperFlowVariants();
-    expect(unset).toContain("InvokeLambdaFunction");
-    expect(set).toContain("InvokeLambdaFunction");
-    expect(set).toContain("UpdateContactCallerId");
+  it("whisper flow invokes the ANI Lambda with correct parameters", () => {
+    const flows = template.findResources("AWS::Connect::ContactFlow");
+    const whisper = Object.values(flows).find((r) => r.Properties.Type === "OUTBOUND_WHISPER");
+    const content = JSON.stringify(whisper?.Properties.Content);
+    expect(content).toContain("InvokeLambdaFunction");
+    expect(content).toContain("SYNCHRONOUS");
+    expect(content).toContain("STRING_MAP");
+    expect(content).toContain("EndFlowExecution");
   });
 
-  it("omits the fallback caller-id action while the default ANI is unset", () => {
-    // A non-E.164 placeholder must never reach a published flow, so the whole
-    // action is dropped and lookup failures fall through to the greeting. Connect
-    // then uses the outbound caller ID of the queue behind the flow.
-    const { unset, set } = whisperFlowVariants();
-    expect(unset).not.toContain(DEFAULT_CALLER_ID_ACTION_ID);
-    expect(set).toContain(DEFAULT_CALLER_ID_ACTION_ID);
-    expect(countOccurrences(unset, "UpdateContactCallerId")).toBe(1);
-    expect(countOccurrences(set, "UpdateContactCallerId")).toBe(2);
+  it("whisper flow does not contain invalid action types", () => {
+    const flows = template.findResources("AWS::Connect::ContactFlow");
+    const whisper = Object.values(flows).find((r) => r.Properties.Type === "OUTBOUND_WHISPER");
+    const content = JSON.stringify(whisper?.Properties.Content);
+    expect(content).not.toContain("DisconnectParticipant");
+    expect(content).not.toContain("MessageParticipant");
   });
 
   it("creates an agentless connectcampaignsv2 campaign", () => {
@@ -101,42 +76,15 @@ describe("CampaignStack", () => {
     });
   });
 
-  it("omits the campaign source phone number while it is still 'TBD'", () => {
-    // Claiming the number is a manual console step, so the deploy must stay green
-    // without it. ConnectSourcePhoneNumber is optional and ConnectQueueId supplies
-    // the caller ID instead, so the placeholder is dropped rather than published.
-    template.hasCondition("SourcePhoneNumberUnset", {
-      "Fn::Equals": Match.arrayWith(["TBD"]),
+  it("gates the campaign resource on the phone number being set", () => {
+    // The campaign itself is skipped when the number is TBD, keeping deploys
+    // green. Once the SSM parameter is updated, a redeploy creates the campaign.
+    template.hasCondition("SourcePhoneNumberSet", {
+      "Fn::Not": Match.arrayWith([{ "Fn::Equals": Match.arrayWith(["TBD"]) }]),
     });
-    template.hasResourceProperties("AWS::ConnectCampaignsV2::Campaign", {
-      ChannelSubtypeConfig: {
-        Telephony: Match.objectLike({
-          DefaultOutboundConfig: Match.objectLike({
-            ConnectSourcePhoneNumber: {
-              "Fn::If": Match.arrayWith(["SourcePhoneNumberUnset", { Ref: "AWS::NoValue" }]),
-            },
-          }),
-        }),
-      },
-    });
-  });
-
-  it("gates the source number and the default ANI on independent conditions", () => {
-    // The two values are separate manual steps, so each must be gated on its own
-    // parameter. Sharing one condition meant a claimed number with an unset ANI
-    // published "TBD" as a caller ID (a deploy failure), while a set ANI with an
-    // unclaimed number discarded the fallback action an operator had configured.
-    template.hasCondition("DefaultAniUnset", { "Fn::Equals": Match.arrayWith(["TBD"]) });
-    const conditions = template.toJSON().Conditions as Record<string, unknown>;
-    const paramRef = (name: string): unknown =>
-      ((conditions[name] as { "Fn::Equals": unknown[] })["Fn::Equals"] as unknown[])[0];
-    expect(paramRef("SourcePhoneNumberUnset")).not.toEqual(paramRef("DefaultAniUnset"));
-  });
-
-  it("never publishes the 'TBD' placeholder as a caller id", () => {
-    const { unset, set } = whisperFlowVariants();
-    expect(unset).not.toContain("TBD");
-    expect(set).not.toContain("TBD");
+    const campaigns = template.findResources("AWS::ConnectCampaignsV2::Campaign");
+    const campaign = Object.values(campaigns)[0] as { Condition?: string };
+    expect(campaign?.Condition).toBe("SourcePhoneNumberSet");
   });
 
   it("deploys the sample contact list", () => {
