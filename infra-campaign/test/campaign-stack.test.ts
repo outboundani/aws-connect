@@ -45,12 +45,28 @@ describe("CampaignStack", () => {
     expect(content).toContain("EndFlowExecution");
   });
 
+  it("whisper flow applies dynamic caller ID via CallPhoneNumber", () => {
+    const flows = template.findResources("AWS::Connect::ContactFlow");
+    const whisper = Object.values(flows).find((r) => r.Properties.Type === "OUTBOUND_WHISPER");
+    const content = JSON.stringify(whisper?.Properties.Content);
+    expect(content).toContain("CallPhoneNumber");
+    expect(content).toContain("outbound_ani");
+    expect(content).toContain("Compare");
+    expect(content).toContain("assigned");
+  });
+
   it("whisper flow does not contain invalid action types", () => {
     const flows = template.findResources("AWS::Connect::ContactFlow");
     const whisper = Object.values(flows).find((r) => r.Properties.Type === "OUTBOUND_WHISPER");
     const content = JSON.stringify(whisper?.Properties.Content);
     expect(content).not.toContain("DisconnectParticipant");
     expect(content).not.toContain("MessageParticipant");
+  });
+
+  it("exports the whisper flow ARN to SSM", () => {
+    template.hasResourceProperties("AWS::SSM::Parameter", {
+      Name: "/dev/connect-poc/campaign/whisper-flow-arn",
+    });
   });
 
   it("creates an agentless connectcampaignsv2 campaign", () => {
