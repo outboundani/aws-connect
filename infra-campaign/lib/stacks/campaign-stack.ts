@@ -15,6 +15,11 @@ import * as lambda from "aws-cdk-lib/aws-lambda";
 import * as s3 from "aws-cdk-lib/aws-s3";
 import * as s3deploy from "aws-cdk-lib/aws-s3-deployment";
 import * as ssm from "aws-cdk-lib/aws-ssm";
+import {
+  AwsCustomResource,
+  AwsCustomResourcePolicy,
+  PhysicalResourceId,
+} from "aws-cdk-lib/custom-resources";
 import { EnvironmentConfig } from "../config/environments";
 import { resourceName, ssmParamPath } from "../config/naming";
 import { buildWhisperFlowContent } from "../flows/whisper-flow";
@@ -104,6 +109,48 @@ export class CampaignStack extends Stack {
       // non-E.164 value can never reach a published flow.
       content: buildWhisperFlowContent({ aniLookupArn }),
     });
+
+    // Publish the whisper flow ARN to SSM for visibility/debugging.
+    new ssm.StringParameter(this, "WhisperFlowArnParam", {
+      parameterName: ssmParamPath(config, "campaign/whisper-flow-arn"),
+      stringValue: whisperFlow.attrContactFlowArn,
+    });
+
+    // Link the whisper flow to the queue as its outbound caller flow. This is
+    // done via a custom resource SDK call (rather than in infra-connect-admin)
+    // because the flow doesn't exist yet when the queue is first created.
+    // The call is idempotent and re-runs on every update, so re-deploying
+    // infra-campaign keeps the link consistent.
+    new AwsCustomResource(this, "LinkWhisperFlowToQueue", {
+      resourceType: "Custom::ConnectLinkWhisperFlow",
+      onCreate: {
+        service: "Connect",
+        action: "updateQueueOutboundCallerConfig",
+        parameters: {
+          InstanceId: instanceId,
+          QueueId: idFromArn(queueArn, "/queue/"),
+          OutboundCallerConfig: {
+            OutboundFlowId: idFromArn(whisperFlow.attrContactFlowArn, "/contact-flow/"),
+          },
+        },
+        physicalResourceId: PhysicalResourceId.of(whisperFlow.attrContactFlowArn),
+      },
+      onUpdate: {
+        service: "Connect",
+        action: "updateQueueOutboundCallerConfig",
+        parameters: {
+          InstanceId: instanceId,
+          QueueId: idFromArn(queueArn, "/queue/"),
+          OutboundCallerConfig: {
+            OutboundFlowId: idFromArn(whisperFlow.attrContactFlowArn, "/contact-flow/"),
+          },
+        },
+        physicalResourceId: PhysicalResourceId.of(whisperFlow.attrContactFlowArn),
+      },
+      policy: AwsCustomResourcePolicy.fromSdkCalls({
+        resources: AwsCustomResourcePolicy.ANY_RESOURCE,
+      }),
+    }).node.addDependency(whisperFlow);
 
     // --- Campaign flow (hands off to the whisper flow) ---
     const campaignFlow = new connect.CfnContactFlow(this, "CampaignFlow", {

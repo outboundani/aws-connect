@@ -16,6 +16,11 @@ const WEEKDAYS = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"];
  * routing profile, security profile, and an optional sample agent. These exist
  * per the project brief; the outbound campaign itself is agentless, so the
  * queue/agent are not used for live routing.
+ *
+ * The queue's outbound whisper flow is linked by infra-campaign (after the
+ * whisper flow is created) via UpdateQueueOutboundCallerConfig. This avoids a
+ * cross-stack timing issue where the flow doesn't exist yet when this stack
+ * first deploys.
  */
 export class ConnectAdminStack extends Stack {
   constructor(scope: Construct, id: string, props: ConnectAdminStackProps) {
