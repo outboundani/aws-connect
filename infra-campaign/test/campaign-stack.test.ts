@@ -45,14 +45,12 @@ describe("CampaignStack", () => {
     expect(content).toContain("EndFlowExecution");
   });
 
-  it("whisper flow applies dynamic caller ID via CallPhoneNumber", () => {
+  it("whisper flow sets caller ID via CompleteOutboundCall with JSONPath ANI", () => {
     const flows = template.findResources("AWS::Connect::ContactFlow");
     const whisper = Object.values(flows).find((r) => r.Properties.Type === "OUTBOUND_WHISPER");
     const content = JSON.stringify(whisper?.Properties.Content);
-    expect(content).toContain("CallPhoneNumber");
-    expect(content).toContain("outbound_ani");
-    expect(content).toContain("Compare");
-    expect(content).toContain("assigned");
+    expect(content).toContain("CompleteOutboundCall");
+    expect(content).toContain("$.External.outbound_ani");
   });
 
   it("whisper flow does not contain invalid action types", () => {
