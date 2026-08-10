@@ -1,6 +1,6 @@
 # workflow-outboundiq-number-import
 
-TypeScript (Node.js 20) Lambda runtime for the OutboundIQ x Amazon Connect phone number import. It contains a single handler plus shared code; the Lambda itself is provisioned by [`infra-lambdas`](../infra-lambdas/) (which bundles this code with esbuild via `NodejsFunction`).
+TypeScript (Node.js 24) Lambda runtime for the OutboundIQ x Amazon Connect phone number import. It contains a single handler plus shared code; the Lambda itself is provisioned by [`infra-lambdas`](../infra-lambdas/) (which bundles this code with esbuild via `NodejsFunction`).
 
 The Lambda resolves the Connect instance, ensures the OutboundIQ campaigns for that instance exist, then calls the AWS Connect [`ListPhoneNumbersV2`](https://docs.aws.amazon.com/connect/latest/APIReference/API_ListPhoneNumbersV2.html) API for the claimed phone numbers on that instance, transforms each into the OutboundIQ [Create ANI](https://docs.outboundiq.cloud/reference/custom/) format, and upserts it (create, then update on conflict). It reuses the existing OutboundIQ API key secret.
 

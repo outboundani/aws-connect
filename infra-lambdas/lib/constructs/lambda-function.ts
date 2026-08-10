@@ -8,6 +8,22 @@ import { resourceName } from "../config/naming";
 
 const COMPONENT_TYPE = "workflow";
 
+/**
+ * AWS SDK clients taken from the Lambda runtime instead of the bundle.
+ * `@aws-sdk/client-connect` is deliberately absent: the handlers read
+ * `DescribeContact` response fields added to the API in 2024 or later, and the
+ * SDK minor version in the runtime is chosen by AWS, not by us. A v3
+ * deserializer silently drops response members its model does not know, so an
+ * older runtime SDK would return contacts with no phone numbers and every dial
+ * would be skipped. Bundling the Connect client pins the model to this repo's
+ * lockfile.
+ */
+const RUNTIME_PROVIDED_MODULES = [
+  "@aws-sdk/client-sqs",
+  "@aws-sdk/client-ssm",
+  "@aws-sdk/client-secrets-manager",
+];
+
 export interface CampaignLambdaProps {
   config: EnvironmentConfig;
   /** kebab-case handler name, e.g. "ani-lookup". */
@@ -51,18 +67,17 @@ export class CampaignLambda extends Construct {
       projectRoot: props.projectRoot,
       depsLockFilePath: props.depsLockFilePath,
       handler: "handler",
-      runtime: lambda.Runtime.NODEJS_20_X,
+      runtime: lambda.Runtime.NODEJS_24_X,
       timeout: props.timeout ?? Duration.seconds(30),
       memorySize: props.memorySize ?? props.config.lambdaMemoryMb,
       tracing: props.config.enableXray ? lambda.Tracing.ACTIVE : lambda.Tracing.DISABLED,
       logGroup,
       bundling: {
         format: OutputFormat.CJS,
-        target: "node20",
+        target: "node24",
         minify: false,
         sourceMap: true,
-        // @aws-sdk/* is provided by the Node.js 20 Lambda runtime.
-        externalModules: ["@aws-sdk/*"],
+        externalModules: RUNTIME_PROVIDED_MODULES,
       },
       environment: {
         ENVIRONMENT: props.config.envName,

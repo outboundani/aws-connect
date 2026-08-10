@@ -33,10 +33,10 @@ beforeAll(() => {
 });
 
 describe("LambdasStack", () => {
-  it("creates four Node.js 20 Lambdas with X-Ray tracing", () => {
+  it("creates four Node.js 24 Lambdas with X-Ray tracing", () => {
     template.resourceCountIs("AWS::Lambda::Function", 4);
     template.allResourcesProperties("AWS::Lambda::Function", {
-      Runtime: "nodejs20.x",
+      Runtime: "nodejs24.x",
       TracingConfig: { Mode: "Active" },
     });
   });
@@ -64,6 +64,25 @@ describe("LambdasStack", () => {
         ]),
       },
     });
+  });
+
+  it("grants the campaign handlers contact-scoped Connect access for dial attribution", () => {
+    for (const actions of [
+      ["connect:DescribeContact", "connect:GetContactAttributes"],
+      ["connect:UpdateContactAttributes"],
+    ]) {
+      template.hasResourceProperties("AWS::IAM::Policy", {
+        PolicyDocument: {
+          Statement: Match.arrayWith([
+            Match.objectLike({
+              Action: actions.length === 1 ? actions[0] : Match.arrayWith(actions),
+              Effect: "Allow",
+              Resource: Match.anyValue(),
+            }),
+          ]),
+        },
+      });
+    }
   });
 
   it("creates a post-call queue with a DLQ after 3 receives and 14-day retention", () => {
@@ -118,11 +137,37 @@ describe("LambdasStack", () => {
 
   it("creates alarms wired to an SNS topic", () => {
     template.resourceCountIs("AWS::SNS::Topic", 1);
-    // 4 error alarms + duration + dlq depth
-    //   + ani-lookup {ApiTimeout, AuthFailure}
+    // 4 error alarms + duration + post-call dlq depth + contact-event dlq depth
+    //   + ani-lookup {ApiTimeout, AuthFailure, AttributeWriteFailed}
+    //   + post-call {DispositionSkippedIncomplete, ContactLookupFailed}
     //   + reporting {AuthFailure, MalformedResponse}
-    //   + number-import {AuthFailure} = 11
-    template.resourceCountIs("AWS::CloudWatch::Alarm", 11);
+    //   + number-import {AuthFailure} = 15
+    template.resourceCountIs("AWS::CloudWatch::Alarm", 15);
+  });
+
+  it("alarms when ani-lookup cannot record the assigned ANI on the contact", () => {
+    template.hasResourceProperties("AWS::CloudWatch::Alarm", {
+      Namespace: "OutboundIQ/Campaign",
+      MetricName: "AttributeWriteFailed",
+      Dimensions: Match.arrayWith([{ Name: "Handler", Value: "ani-lookup" }]),
+    });
+  });
+
+  it("alarms on dispositions the post-call handler could not attribute or enrich", () => {
+    for (const metricName of ["DispositionSkippedIncomplete", "ContactLookupFailed"]) {
+      template.hasResourceProperties("AWS::CloudWatch::Alarm", {
+        Namespace: "OutboundIQ/Campaign",
+        MetricName: metricName,
+        Dimensions: Match.arrayWith([{ Name: "Handler", Value: "post-call" }]),
+      });
+    }
+  });
+
+  it("alarms on the contact-event DLQ so failed enrichments are not lost silently", () => {
+    template.hasResourceProperties("AWS::CloudWatch::Alarm", {
+      AlarmName: "dev-connect-poc-contact-event-dlq-depth",
+      MetricName: "ApproximateNumberOfMessagesVisible",
+    });
   });
 
   it("alarms on the reporting handler's auth failures and dropped poison messages", () => {
