@@ -36,7 +36,6 @@ export interface ContactDetails {
   customerNumber?: string;
   /** `SystemEndpoint` — the outbound caller ID configured on the queue. */
   systemNumber?: string;
-  campaignId?: string;
   answeringMachineDetectionStatus?: string;
   disconnectReason?: string;
   tags: Record<string, string>;
@@ -58,18 +57,22 @@ export interface ContactRef {
  * fetching them degrades quality rather than dropping the dial.
  */
 export async function fetchContactDetails(ref: ContactRef, log: Logger): Promise<ContactDetails> {
-  const contact = await connect().send(
-    new DescribeContactCommand({ InstanceId: ref.instanceId, ContactId: ref.contactId }),
-  );
+  // Concurrent: neither read depends on the other, and fetchContactAttributes
+  // never rejects, so a DescribeContact failure still surfaces on its own.
+  const [contact, attributes] = await Promise.all([
+    connect().send(
+      new DescribeContactCommand({ InstanceId: ref.instanceId, ContactId: ref.contactId }),
+    ),
+    fetchContactAttributes(ref.instanceId, ref.initialContactId, log),
+  ]);
 
   return {
     customerNumber: contact.Contact?.CustomerEndpoint?.Address,
     systemNumber: contact.Contact?.SystemEndpoint?.Address,
-    campaignId: contact.Contact?.Campaign?.CampaignId,
     answeringMachineDetectionStatus: contact.Contact?.AnsweringMachineDetectionStatus,
     disconnectReason: contact.Contact?.DisconnectReason,
     tags: contact.Contact?.Tags ?? {},
-    attributes: await fetchContactAttributes(ref.instanceId, ref.initialContactId, log),
+    attributes,
   };
 }
 

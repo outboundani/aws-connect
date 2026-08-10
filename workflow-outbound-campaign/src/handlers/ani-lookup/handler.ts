@@ -67,10 +67,12 @@ export async function handler(event: ConnectContactFlowEvent): Promise<AniLookup
 
     if (result.success && result.ani) {
       emitMetric("AniAssignedSuccess", 1, "Count", DIMENSIONS);
-      log.info("ani assigned", { elapsed_ms: Date.now() - started });
       if (instanceId) {
         await persistAssignedAni(instanceId, event, result.ani, log);
       }
+      // Logged after the attribute write so elapsed_ms covers everything the
+      // flow waits for, which is what the duration alarm measures.
+      log.info("ani assigned", { elapsed_ms: Date.now() - started });
       return { outbound_ani: result.ani, status: "assigned" };
     }
 

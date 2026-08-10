@@ -50,6 +50,28 @@ function stubContact(contact: Contact, attributes: Record<string, string> = {}):
   connectMock.on(GetContactAttributesCommand).resolves({ Attributes: attributes });
 }
 
+interface EmfLine {
+  _aws?: { CloudWatchMetrics: { Metrics: { Name: string }[] }[] };
+}
+
+/** Names of the EMF metrics the handler emitted on stdout while `run` ran. */
+async function metricsFrom(run: () => Promise<void>): Promise<string[]> {
+  const stdout = jest.spyOn(console, "log").mockImplementation(() => undefined);
+  try {
+    await run();
+    const names: string[] = [];
+    for (const [line] of stdout.mock.calls) {
+      const parsed = JSON.parse(String(line)) as EmfLine;
+      for (const group of parsed._aws?.CloudWatchMetrics ?? []) {
+        names.push(...group.Metrics.map((metric) => metric.Name));
+      }
+    }
+    return names;
+  } finally {
+    stdout.mockRestore();
+  }
+}
+
 const CAMPAIGN_CONTACT: Contact = {
   CustomerEndpoint: { Address: "+15619876543", Type: "TELEPHONE_NUMBER" },
   SystemEndpoint: { Address: "+15615550000", Type: "TELEPHONE_NUMBER" },
@@ -247,6 +269,33 @@ describe("post-call handler", () => {
       to_number: "+15613334444",
       disposition_name: "AGENT_DISCONNECT",
     });
+  });
+
+  it("does not flag a dial whose from_number is the ANI ani-lookup recorded", async () => {
+    const metrics = await metricsFrom(() => handler(makeEvent({ initiationMethod: "OUTBOUND" })));
+
+    expect(metrics).toContain("DispositionEnqueued");
+    expect(metrics).not.toContain("FromNumberFallback");
+  });
+
+  it("flags a dial that falls back to the contact's caller ID", async () => {
+    stubContact(CAMPAIGN_CONTACT, {});
+
+    const metrics = await metricsFrom(() => handler(makeEvent({ initiationMethod: "OUTBOUND" })));
+
+    expect(metrics).toContain("FromNumberFallback");
+  });
+
+  it("flags a dial numbered from a contact tag, which is not evidence of the ANI presented", async () => {
+    stubContact({ ...CAMPAIGN_CONTACT, Tags: { from_number: "+15617778888" } }, {});
+
+    const metrics = await metricsFrom(() => handler(makeEvent({ initiationMethod: "OUTBOUND" })));
+
+    const body = JSON.parse(
+      sqsMock.commandCalls(SendMessageCommand)[0].args[0].input.MessageBody as string,
+    ) as { from_number: string };
+    expect(body.from_number).toBe("+15617778888");
+    expect(metrics).toContain("FromNumberFallback");
   });
 
   it("reads contact attributes against the initial contact id", async () => {

@@ -138,7 +138,7 @@ export function mapEventToDial(
       tags.campaign_id,
       instanceId ? outboundCampaignId(instanceId) : undefined,
     ),
-    campaign_name: firstNonEmpty(attributes.campaign_name, tags.campaign_name, details.campaignId),
+    campaign_name: firstNonEmpty(attributes.campaign_name, tags.campaign_name),
     agent_name: tail(detail.agentInfo?.agentArn),
     // The recorded ANI wins over the contact's SystemEndpoint: the whisper flow
     // overrides caller ID per contact, so SystemEndpoint is only the queue's
@@ -214,9 +214,9 @@ export async function handler(event: ContactEvent): Promise<void> {
     return;
   }
 
-  if (!details.attributes[ASSIGNED_ANI_ATTRIBUTE]) {
+  if (dial.from_number !== details.attributes[ASSIGNED_ANI_ATTRIBUTE]) {
     emitMetric("FromNumberFallback", 1, "Count", DIMENSIONS);
-    log.info("no recorded ANI on contact; from_number fell back to the contact's caller ID", {
+    log.info("reported from_number is not the ANI recorded by ani-lookup", {
       dial_id: dial.dial_id,
       from_number: dial.from_number,
     });

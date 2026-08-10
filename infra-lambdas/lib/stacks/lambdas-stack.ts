@@ -348,8 +348,11 @@ export class LambdasStack extends Stack {
       alarm.addAlarmAction(alarmAction);
     };
 
-    // ani-lookup (real-time /assignment): API timeout + auth failures.
-    for (const metricName of ["ApiTimeout", "AuthFailure"]) {
+    // ani-lookup (real-time /assignment): API timeout + auth failures, plus a
+    // failed attribute write — that one is best-effort per call, but a sustained
+    // failure (IAM, throttling) makes post-call report the queue's default
+    // caller ID for every dial instead of the ANI OutboundIQ assigned.
+    for (const metricName of ["ApiTimeout", "AuthFailure", "AttributeWriteFailed"]) {
       emfAlarm(METRIC_NAMESPACE, COMPONENT, "ani-lookup", metricName);
     }
     // post-call: dials dropped for missing attribution, and contacts that could

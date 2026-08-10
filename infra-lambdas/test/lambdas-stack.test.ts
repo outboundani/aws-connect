@@ -138,11 +138,19 @@ describe("LambdasStack", () => {
   it("creates alarms wired to an SNS topic", () => {
     template.resourceCountIs("AWS::SNS::Topic", 1);
     // 4 error alarms + duration + post-call dlq depth + contact-event dlq depth
-    //   + ani-lookup {ApiTimeout, AuthFailure}
+    //   + ani-lookup {ApiTimeout, AuthFailure, AttributeWriteFailed}
     //   + post-call {DispositionSkippedIncomplete, ContactLookupFailed}
     //   + reporting {AuthFailure, MalformedResponse}
-    //   + number-import {AuthFailure} = 14
-    template.resourceCountIs("AWS::CloudWatch::Alarm", 14);
+    //   + number-import {AuthFailure} = 15
+    template.resourceCountIs("AWS::CloudWatch::Alarm", 15);
+  });
+
+  it("alarms when ani-lookup cannot record the assigned ANI on the contact", () => {
+    template.hasResourceProperties("AWS::CloudWatch::Alarm", {
+      Namespace: "OutboundIQ/Campaign",
+      MetricName: "AttributeWriteFailed",
+      Dimensions: Match.arrayWith([{ Name: "Handler", Value: "ani-lookup" }]),
+    });
   });
 
   it("alarms on dispositions the post-call handler could not attribute or enrich", () => {
