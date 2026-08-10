@@ -94,7 +94,7 @@ within the cache TTL.
 
 ## Prerequisites
 
-- Node.js 20+ and npm
+- Node.js 24 and npm (matches CI and the Lambda runtime)
 - AWS account (**TBD** — resolves from your CLI credentials; see each app's `lib/config/environments.ts`)
 - CDK-bootstrapped account/region (`npx cdk bootstrap`)
 

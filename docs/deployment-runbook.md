@@ -7,7 +7,7 @@ parameter. Read the redeploy caveat there before setting manual values.
 
 ## 0. Prerequisites
 
-- Node.js 20+ and npm.
+- Node.js 24 and npm (matches CI and the Lambda runtime).
 - AWS credentials for the target account (the account/region resolve from
   `CDK_DEFAULT_ACCOUNT` / `CDK_DEFAULT_REGION`; see each app's
   `lib/config/environments.ts`).

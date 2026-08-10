@@ -9,7 +9,7 @@ import { resourceName } from "../config/naming";
 const COMPONENT_TYPE = "workflow";
 
 /**
- * AWS SDK clients taken from the Node.js 20 runtime instead of the bundle.
+ * AWS SDK clients taken from the Lambda runtime instead of the bundle.
  * `@aws-sdk/client-connect` is deliberately absent: the handlers read
  * `DescribeContact` response fields added to the API in 2024 or later, and the
  * SDK minor version in the runtime is chosen by AWS, not by us. A v3
@@ -67,14 +67,14 @@ export class CampaignLambda extends Construct {
       projectRoot: props.projectRoot,
       depsLockFilePath: props.depsLockFilePath,
       handler: "handler",
-      runtime: lambda.Runtime.NODEJS_20_X,
+      runtime: lambda.Runtime.NODEJS_24_X,
       timeout: props.timeout ?? Duration.seconds(30),
       memorySize: props.memorySize ?? props.config.lambdaMemoryMb,
       tracing: props.config.enableXray ? lambda.Tracing.ACTIVE : lambda.Tracing.DISABLED,
       logGroup,
       bundling: {
         format: OutputFormat.CJS,
-        target: "node20",
+        target: "node24",
         minify: false,
         sourceMap: true,
         externalModules: RUNTIME_PROVIDED_MODULES,

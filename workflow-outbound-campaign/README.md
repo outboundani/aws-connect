@@ -1,6 +1,6 @@
 # workflow-outbound-campaign
 
-TypeScript (Node.js 20) Lambda runtime for the OutboundIQ x Amazon Connect outbound campaign. It contains three handlers plus shared code; the Lambdas themselves are provisioned by [`infra-lambdas`](../infra-lambdas/) (which bundles this code with esbuild via `NodejsFunction`).
+TypeScript (Node.js 24) Lambda runtime for the OutboundIQ x Amazon Connect outbound campaign. It contains three handlers plus shared code; the Lambdas themselves are provisioned by [`infra-lambdas`](../infra-lambdas/) (which bundles this code with esbuild via `NodejsFunction`).
 
 ## Handlers
 

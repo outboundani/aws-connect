@@ -33,10 +33,10 @@ beforeAll(() => {
 });
 
 describe("LambdasStack", () => {
-  it("creates four Node.js 20 Lambdas with X-Ray tracing", () => {
+  it("creates four Node.js 24 Lambdas with X-Ray tracing", () => {
     template.resourceCountIs("AWS::Lambda::Function", 4);
     template.allResourcesProperties("AWS::Lambda::Function", {
-      Runtime: "nodejs20.x",
+      Runtime: "nodejs24.x",
       TracingConfig: { Mode: "Active" },
     });
   });
