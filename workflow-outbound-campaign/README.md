@@ -6,15 +6,33 @@ TypeScript (Node.js 20) Lambda runtime for the OutboundIQ x Amazon Connect outbo
 
 | Handler | Trigger | Purpose |
 |---------|---------|---------|
-| `src/handlers/ani-lookup` | Amazon Connect flow invoke (whisper flow) | Reads `prospect_phone`/`prospect_zip` from the contact, calls OutboundIQ `POST /assignment` (`real_time: true`, `e164: true`), returns `{ outbound_ani, status }`. On any API failure returns `status: "fallback"` so the flow applies the default ANI. |
-| `src/handlers/post-call` | EventBridge — Amazon Connect Contact Event (`DISCONNECTED`) | Maps the contact event to the OutboundIQ Dials schema and enqueues it on the post-call SQS queue. |
+| `src/handlers/ani-lookup` | Amazon Connect flow invoke (whisper flow) | Reads `prospect_phone`/`prospect_zip` from the contact, calls OutboundIQ `POST /assignment` (`real_time: true`, `e164: true`), returns `{ outbound_ani, status }`. On any API failure returns `status: "fallback"` so the flow applies the default ANI. Also records the assigned ANI on the contact (see [Dial attribution](#dial-attribution)). |
+| `src/handlers/post-call` | EventBridge — Amazon Connect Contact Event (`DISCONNECTED`) | Enriches the contact via the Connect API, maps it to the OutboundIQ Dials schema, and enqueues it on the post-call SQS queue. |
 | `src/handlers/reporting` | SQS (post-call queue) | Posts queued dial records to OutboundIQ `POST /dials`, with partial-batch-failure reporting so only failures are retried (and eventually DLQ'd). |
+
+## Dial attribution
+
+`POST /dials` needs `campaign_id`, `from_number` and `to_number`; records missing any of them are skipped (`DispositionSkippedIncomplete`) rather than reported with empty strings. None of the three are available on the Amazon Connect contact event, so they are resolved as follows.
+
+| Field | Source |
+|-------|--------|
+| `to_number` | `CustomerEndpoint` on the contact (`DescribeContact`). Contact events carry no phone numbers. |
+| `from_number` | The `outbound_ani` contact attribute recorded by `ani-lookup`, falling back to the contact's `SystemEndpoint`. |
+| `campaign_id` | Derived as `<instance-id>-outbound`, matching the campaign `number-import` creates and `ani-lookup` assigns against. |
+
+`from_number` prefers the recorded attribute because `SystemEndpoint` is only the **queue's configured outbound caller ID**, while the whisper flow sets caller ID per contact from the ANI OutboundIQ assigned. When the fallback is used the handler emits `FromNumberFallback` and logs it, so an approximate number is never reported silently. The write in `ani-lookup` is best-effort and bounded well under Connect's 8s flow-invoke limit: if it fails the call still completes with the assigned ANI, and post-call simply falls back.
+
+Only outbound voice contacts are reported — `OUTBOUND`, `API` and `EXTERNAL_OUTBOUND` initiation methods, which covers campaign dials and agent-initiated console test calls. Inbound, transferred, callback and monitoring contacts reach the same EventBridge rule and are dropped at debug level. Enrichment failures are rethrown so EventBridge retries and then dead-letters the event, rather than dropping a dial.
+
+`disposition_name` prefers an explicit `disposition` attribute, then `AnsweringMachineDetectionStatus` when it is more specific than a human answer (voicemail, fax, SIT tones), then the contact event's `disconnectReason`.
 
 ## Shared code (`src/common`)
 
 - `outboundiqClient.ts` — typed OutboundIQ client using native `fetch` with a hard **3s timeout**; maps failures to typed errors (`ApiTimeoutError`, `AuthenticationError`, `MalformedResponseError`, `ApiRequestError`).
 - `config.ts` — resolves runtime config from **SSM Parameter Store** with a ~60s TTL cache: `outboundiq/api-base-url` (default `https://api.outboundiq.cloud`). Because this is read at runtime, the API endpoint can be repointed (e.g. to a dev endpoint) by editing the SSM parameter **without a redeploy**.
-- `campaignIds.ts` — canonical `-inbound`/`-outbound` campaign-id derivation from a Connect instance id. Duplicated verbatim in `workflow-outboundiq-number-import` and guarded by a drift test so the two copies cannot diverge. `ani-lookup` uses `outboundCampaignId(<instance-id>)` (from the contact's `InstanceARN`) as the `/assignment` `dialer_campaign`.
+- `campaignIds.ts` — canonical `-inbound`/`-outbound` campaign-id derivation from a Connect instance id. Duplicated verbatim in `workflow-outboundiq-number-import` and guarded by a drift test so the two copies cannot diverge. `ani-lookup` uses `outboundCampaignId(<instance-id>)` (from the contact's `InstanceARN`) as the `/assignment` `dialer_campaign`, and `post-call` reports the same id.
+- `connectContact.ts` — Amazon Connect contact access: `fetchContactDetails` (`DescribeContact` + `GetContactAttributes`) for post-call enrichment, and `recordAssignedAni` (`UpdateContactAttributes`) for `ani-lookup`. Attributes are keyed on the **initial** contact id, so both sides must agree.
+- `arns.ts` — `instanceIdFromArn`, used by both handlers to derive the instance id from the ARN on their event (no env var needed).
 - `secrets.ts` — fetches and caches the OutboundIQ API key from Secrets Manager (raw string or `{ "apiKey": "..." }`); rejects the unpopulated `CHANGE_ME` placeholder.
 - `logger.ts` — structured JSON logger with correlation fields. `metrics.ts` — CloudWatch EMF metric emitter. `errors.ts`, `types.ts` (Zod schemas).
 

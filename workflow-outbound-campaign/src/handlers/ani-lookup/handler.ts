@@ -1,6 +1,8 @@
 import type { ConnectContactFlowEvent } from "aws-lambda";
 import { assignAni } from "../../common/outboundiqClient";
+import { instanceIdFromArn } from "../../common/arns";
 import { outboundCampaignId } from "../../common/campaignIds";
+import { recordAssignedAni } from "../../common/connectContact";
 import { ApiTimeoutError, AuthenticationError, MalformedResponseError } from "../../common/errors";
 import { Logger } from "../../common/logger";
 import { emitMetric, standardDimensions } from "../../common/metrics";
@@ -23,24 +25,6 @@ function readAttribute(event: ConnectContactFlowEvent, key: string): string | un
   const attrs = event.Details.ContactData.Attributes ?? {};
   const value = params[key] ?? attrs[key];
   return value ? String(value) : undefined;
-}
-
-/**
- * Extracts the Connect instance id from an instance ARN
- * (`arn:aws:connect:<region>:<account>:instance/<id>`). Returns `undefined`
- * when the ARN is missing or does not contain an `instance/` segment.
- */
-function instanceIdFromArn(instanceArn: string | undefined): string | undefined {
-  if (!instanceArn) {
-    return undefined;
-  }
-  const marker = "instance/";
-  const index = instanceArn.lastIndexOf(marker);
-  if (index === -1) {
-    return undefined;
-  }
-  const id = instanceArn.slice(index + marker.length).trim();
-  return id || undefined;
 }
 
 /**
@@ -84,6 +68,9 @@ export async function handler(event: ConnectContactFlowEvent): Promise<AniLookup
     if (result.success && result.ani) {
       emitMetric("AniAssignedSuccess", 1, "Count", DIMENSIONS);
       log.info("ani assigned", { elapsed_ms: Date.now() - started });
+      if (instanceId) {
+        await persistAssignedAni(instanceId, event, result.ani, log);
+      }
       return { outbound_ani: result.ani, status: "assigned" };
     }
 
@@ -93,6 +80,38 @@ export async function handler(event: ConnectContactFlowEvent): Promise<AniLookup
   } catch (error) {
     recordFailure(error, log);
     return { outbound_ani: "", status: "fallback" };
+  }
+}
+
+/**
+ * Stores the assigned ANI on the contact so the post-call handler can report the
+ * number that was actually presented — Connect contact events carry no phone
+ * numbers, and the contact's `SystemEndpoint` is only the queue's configured
+ * caller ID, which this flow overrides per contact.
+ *
+ * Best-effort by design: this handler runs inside Connect's 8s flow-invoke
+ * limit, so a slow or failing write must cost the call nothing. Losing the
+ * attribute costs post-call one fallback, not a dropped dial.
+ */
+async function persistAssignedAni(
+  instanceId: string,
+  event: ConnectContactFlowEvent,
+  ani: string,
+  log: Logger,
+): Promise<void> {
+  const contactData = event.Details.ContactData;
+  try {
+    await recordAssignedAni(
+      instanceId,
+      contactData.InitialContactId ?? contactData.ContactId,
+      ani,
+      "assigned",
+    );
+  } catch (error) {
+    emitMetric("AttributeWriteFailed", 1, "Count", DIMENSIONS);
+    log.warning("could not record assigned ani on the contact", {
+      error: error instanceof Error ? error.message : String(error),
+    });
   }
 }
 

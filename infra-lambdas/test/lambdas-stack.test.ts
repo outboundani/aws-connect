@@ -66,6 +66,25 @@ describe("LambdasStack", () => {
     });
   });
 
+  it("grants the campaign handlers contact-scoped Connect access for dial attribution", () => {
+    for (const actions of [
+      ["connect:DescribeContact", "connect:GetContactAttributes"],
+      ["connect:UpdateContactAttributes"],
+    ]) {
+      template.hasResourceProperties("AWS::IAM::Policy", {
+        PolicyDocument: {
+          Statement: Match.arrayWith([
+            Match.objectLike({
+              Action: actions.length === 1 ? actions[0] : Match.arrayWith(actions),
+              Effect: "Allow",
+              Resource: Match.anyValue(),
+            }),
+          ]),
+        },
+      });
+    }
+  });
+
   it("creates a post-call queue with a DLQ after 3 receives and 14-day retention", () => {
     template.hasResourceProperties("AWS::SQS::Queue", {
       MessageRetentionPeriod: 1209600, // 14 days
@@ -118,11 +137,29 @@ describe("LambdasStack", () => {
 
   it("creates alarms wired to an SNS topic", () => {
     template.resourceCountIs("AWS::SNS::Topic", 1);
-    // 4 error alarms + duration + dlq depth
+    // 4 error alarms + duration + post-call dlq depth + contact-event dlq depth
     //   + ani-lookup {ApiTimeout, AuthFailure}
+    //   + post-call {DispositionSkippedIncomplete, ContactLookupFailed}
     //   + reporting {AuthFailure, MalformedResponse}
-    //   + number-import {AuthFailure} = 11
-    template.resourceCountIs("AWS::CloudWatch::Alarm", 11);
+    //   + number-import {AuthFailure} = 14
+    template.resourceCountIs("AWS::CloudWatch::Alarm", 14);
+  });
+
+  it("alarms on dispositions the post-call handler could not attribute or enrich", () => {
+    for (const metricName of ["DispositionSkippedIncomplete", "ContactLookupFailed"]) {
+      template.hasResourceProperties("AWS::CloudWatch::Alarm", {
+        Namespace: "OutboundIQ/Campaign",
+        MetricName: metricName,
+        Dimensions: Match.arrayWith([{ Name: "Handler", Value: "post-call" }]),
+      });
+    }
+  });
+
+  it("alarms on the contact-event DLQ so failed enrichments are not lost silently", () => {
+    template.hasResourceProperties("AWS::CloudWatch::Alarm", {
+      AlarmName: "dev-connect-poc-contact-event-dlq-depth",
+      MetricName: "ApproximateNumberOfMessagesVisible",
+    });
   });
 
   it("alarms on the reporting handler's auth failures and dropped poison messages", () => {

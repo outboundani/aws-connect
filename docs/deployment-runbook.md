@@ -120,14 +120,27 @@ the full inventory and CLI syntax.
   `AniAssignedSuccess` metric.
 - **Post-call -> reporting**: after a call disconnects, confirm a message flows
   through the post-call SQS queue and the `reporting` Lambda posts to
-  `/dials` (`ItemsProcessed` metric, no DLQ growth).
+  `/dials` (`ItemsProcessed` metric, no DLQ growth). An agent-initiated call
+  from the CCP is reported the same way as a campaign dial, so a console test
+  call is a valid end-to-end check: expect `DispositionEnqueued` then
+  `ItemsProcessed`. Inbound and transferred contacts hit the same EventBridge
+  rule and are dropped at debug level by design.
+- **Dial attribution**: if `FromNumberFallback` fired, the reported
+  `from_number` came from the queue's caller ID rather than the ANI OutboundIQ
+  assigned, so treat it as approximate — usually the `ani-lookup` attribute
+  write failed (check `AttributeWriteFailed`) or the call was never answered.
+  `DispositionSkippedIncomplete` means a dial was dropped because no number or
+  campaign could be resolved at all. See the
+  [workflow README](../workflow-outbound-campaign/README.md#dial-attribution).
 
 ## 6. Monitoring
 
 Alarms (SNS-backed) cover: per-Lambda `Errors`; `ani-lookup` p99 duration
-(>6.4s); post-call DLQ depth; and custom metric alarms for `ani-lookup`
-(`ApiTimeout`, `AuthFailure`), `reporting` (`AuthFailure`, `MalformedResponse`),
-and `number-import` (`AuthFailure`). Logs are structured JSON — query with
+(>6.4s); post-call and contact-event DLQ depth; and custom metric alarms for
+`ani-lookup` (`ApiTimeout`, `AuthFailure`), `post-call`
+(`DispositionSkippedIncomplete`, `ContactLookupFailed`), `reporting`
+(`AuthFailure`, `MalformedResponse`), and `number-import` (`AuthFailure`).
+Logs are structured JSON — query with
 CloudWatch Logs Insights on `contactId` / `dial_id`.
 
 ## 7. Rollback and recovery

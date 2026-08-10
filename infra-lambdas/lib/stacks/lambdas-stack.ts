@@ -77,6 +77,25 @@ export class LambdasStack extends Stack {
       ],
     });
 
+    // Connect instance id (published by infra-connect), resolved at deploy time.
+    // Both campaign handlers derive it from the ARN on their event at runtime;
+    // this is only needed to scope their IAM to this instance's contacts.
+    const connectInstanceId = ssm.StringParameter.valueForStringParameter(
+      this,
+      ssmParamPath(config, "connect/instance-id"),
+    );
+    const contactResourcePolicy = (actions: string[]): iam.PolicyStatement =>
+      new iam.PolicyStatement({
+        actions,
+        resources: [
+          this.formatArn({
+            service: "connect",
+            resource: "instance",
+            resourceName: `${connectInstanceId}/contact/*`,
+          }),
+        ],
+      });
+
     // --- ANI lookup Lambda (Connect flow-invoke; 8s hard limit) ---
     const aniLookup = new CampaignLambda(this, "AniLookup", {
       config,
@@ -92,6 +111,10 @@ export class LambdasStack extends Stack {
     });
     apiKeySecret.grantRead(aniLookup.function);
     aniLookup.function.addToRolePolicy(ssmReadPolicy);
+    // Records the assigned ANI on the contact so post-call can report the number
+    // actually presented (the contact's SystemEndpoint is only the queue's
+    // configured caller ID, which the whisper flow overrides per contact).
+    aniLookup.function.addToRolePolicy(contactResourcePolicy(["connect:UpdateContactAttributes"]));
 
     // --- Post-call Lambda (EventBridge Connect contact events -> SQS) ---
     const postCallFn = new CampaignLambda(this, "PostCallFn", {
@@ -107,6 +130,11 @@ export class LambdasStack extends Stack {
       },
     });
     postCall.queue.grantSendMessages(postCallFn.function);
+    // Contact events carry no phone numbers, so the dial's from/to numbers and
+    // answering-machine disposition come from the contact itself.
+    postCallFn.function.addToRolePolicy(
+      contactResourcePolicy(["connect:DescribeContact", "connect:GetContactAttributes"]),
+    );
 
     // Amazon Connect publishes contact events to the account default event bus
     // automatically (no integration/enablement step needed); delivery is
@@ -161,11 +189,6 @@ export class LambdasStack extends Stack {
     );
 
     // --- Number-import Lambda (manual invoke; Connect ListPhoneNumbersV2 -> OutboundIQ ANIs) ---
-    // Resolve the Connect instance id (published by infra-connect) at deploy time.
-    const connectInstanceId = ssm.StringParameter.valueForStringParameter(
-      this,
-      ssmParamPath(config, "connect/instance-id"),
-    );
     const numberImport = new CampaignLambda(this, "NumberImport", {
       config,
       componentName: NUMBER_IMPORT_COMPONENT,
@@ -284,6 +307,23 @@ export class LambdasStack extends Stack {
       });
     dlqAlarm.addAlarmAction(alarmAction);
 
+    // Delivered-but-failed contact events (e.g. a contact the post-call Lambda
+    // could not describe) end up here. Without an alarm the runbook's replay
+    // procedure would never be triggered.
+    const contactEventDlqAlarm = contactEventDlq
+      .metricApproximateNumberOfMessagesVisible({
+        period: Duration.minutes(5),
+        statistic: "Maximum",
+      })
+      .createAlarm(this, "contact-event-dlq-depth", {
+        alarmName: resourceName(config, "contact-event-dlq-depth"),
+        threshold: 0,
+        evaluationPeriods: 1,
+        comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_THRESHOLD,
+        treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+      });
+    contactEventDlqAlarm.addAlarmAction(alarmAction);
+
     // Custom EMF metric alarms. Each handler emits these via the shared metrics
     // helper; wire one alarm per handler/metric that the handler actually emits.
     const emfAlarm = (
@@ -311,6 +351,11 @@ export class LambdasStack extends Stack {
     // ani-lookup (real-time /assignment): API timeout + auth failures.
     for (const metricName of ["ApiTimeout", "AuthFailure"]) {
       emfAlarm(METRIC_NAMESPACE, COMPONENT, "ani-lookup", metricName);
+    }
+    // post-call: dials dropped for missing attribution, and contacts that could
+    // not be enriched. Both mean dispositions are not reaching OutboundIQ.
+    for (const metricName of ["DispositionSkippedIncomplete", "ContactLookupFailed"]) {
+      emfAlarm(METRIC_NAMESPACE, COMPONENT, "post-call", metricName);
     }
     // reporting (post-call pipeline): auth failures + dropped poison messages.
     for (const metricName of ["AuthFailure", "MalformedResponse"]) {
