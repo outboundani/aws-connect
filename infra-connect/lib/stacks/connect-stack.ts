@@ -14,8 +14,8 @@ export interface ConnectStackProps extends StackProps {
 /**
  * Provisions the Amazon Connect instance with inbound + outbound calling and
  * contact-flow logging enabled (logs flow to CloudWatch automatically), onboards
- * it to outbound campaigns, and exposes the instance identifiers plus
- * manual-config placeholders via SSM.
+ * it to outbound campaigns, and exposes the instance identifiers plus the
+ * manual-config placeholder via SSM.
  */
 export class ConnectStack extends Stack {
   public readonly instance: connect.CfnInstance;
@@ -137,22 +137,16 @@ export class ConnectStack extends Stack {
       stringValue: this.instance.attrId,
     });
 
-    // --- Manual-config placeholders (set out-of-band; see README) ---
+    // --- Manual-config placeholder (set out-of-band; see README) ---
     // Claiming the outbound number stays a manual console step. infra-campaign
-    // deploys green while these are "TBD" (it omits the campaign's source number
-    // and the whisper flow's caller-ID override), so the pipeline keeps running
-    // until an operator is ready. Re-deploying this stack resets them to "TBD".
+    // deploys green while this is "TBD" (it omits the campaign resource), so the
+    // pipeline keeps running until an operator is ready. Re-deploying this stack
+    // resets it to "TBD".
     new ssm.StringParameter(this, "SourcePhoneNumberParam", {
       parameterName: ssmParamPath(config, "connect/source-phone-number"),
       stringValue: "TBD",
       description:
         "Claimed outbound source phone number (E.164). Set manually after claiming a number.",
-    });
-    new ssm.StringParameter(this, "DefaultAniParam", {
-      parameterName: ssmParamPath(config, "connect/default-ani"),
-      stringValue: "TBD",
-      description:
-        "Fallback outbound ANI (E.164) used when the OutboundIQ lookup fails. Set manually.",
     });
   }
 }

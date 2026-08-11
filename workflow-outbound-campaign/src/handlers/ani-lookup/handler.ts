@@ -32,7 +32,8 @@ function readAttribute(event: ConnectContactFlowEvent, key: string): string | un
 /**
  * Amazon Connect flow-invoke handler. Looks up the preferred outbound ANI for
  * the prospect via OutboundIQ and returns it to the whisper flow. On any API
- * failure it returns a `fallback` status so the flow applies the default ANI.
+ * failure it returns an empty ANI with a `fallback` status, which makes Connect
+ * place the call with the queue's configured outbound caller ID.
  */
 export async function handler(event: ConnectContactFlowEvent): Promise<AniLookupResult> {
   const contactId = event.Details.ContactData.ContactId;
