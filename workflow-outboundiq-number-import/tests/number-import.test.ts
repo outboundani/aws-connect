@@ -6,6 +6,7 @@ import {
 } from "@aws-sdk/client-connect";
 import { handler, parseE164 } from "../src/handlers/number-import/handler";
 import * as client from "../src/common/outboundiqClient";
+import { SYSTEM_DISPOSITIONS } from "../src/common/dispositions";
 
 jest.mock("../src/common/outboundiqClient");
 
@@ -17,6 +18,7 @@ beforeEach(() => {
   connectMock.on(DescribeInstanceCommand).resolves({ Instance: { InstanceAlias: "acme" } });
   mockedClient.upsertCampaign.mockResolvedValue("created");
   mockedClient.upsertAni.mockResolvedValue("created");
+  mockedClient.upsertDisposition.mockResolvedValue("created");
   process.env.CONNECT_INSTANCE_ID = "instance-abc";
 });
 
@@ -64,6 +66,50 @@ describe("number-import handler", () => {
       1,
       expect.objectContaining({ name: "instance-abc Inbound" }),
     );
+  });
+
+  // OutboundIQ rejects a dial whose disposition does not already exist, so a
+  // clean run has to register every one of them.
+  it("registers the whole disposition registry", async () => {
+    connectMock.on(ListPhoneNumbersV2Command).resolves({ ListPhoneNumbersSummaryList: [] });
+
+    const result = await handler({});
+
+    expect(mockedClient.upsertDisposition).toHaveBeenCalledTimes(SYSTEM_DISPOSITIONS.length);
+    expect(result.dispositionsCreated + result.dispositionsUpdated).toBe(
+      SYSTEM_DISPOSITIONS.length,
+    );
+    expect(mockedClient.upsertDisposition).toHaveBeenCalledWith({
+      id: "connect-customer-disconnect",
+      name: "CUSTOMER_DISCONNECT",
+      type: "System",
+      contact: true,
+      success: false,
+    });
+  });
+
+  it("counts created vs updated dispositions separately", async () => {
+    connectMock.on(ListPhoneNumbersV2Command).resolves({ ListPhoneNumbersSummaryList: [] });
+    mockedClient.upsertDisposition.mockResolvedValue("updated");
+    mockedClient.upsertDisposition.mockResolvedValueOnce("created");
+
+    const result = await handler({});
+
+    expect(result.dispositionsCreated).toBe(1);
+    expect(result.dispositionsUpdated).toBe(SYSTEM_DISPOSITIONS.length - 1);
+  });
+
+  it("keeps importing numbers when a disposition upsert fails, then throws", async () => {
+    connectMock.on(ListPhoneNumbersV2Command).resolves({
+      ListPhoneNumbersSummaryList: [{ PhoneNumber: "+15611234567" }],
+    });
+    mockedClient.upsertDisposition.mockRejectedValueOnce(new Error("dispo boom"));
+
+    await expect(handler({})).rejects.toThrow(/completed with 1 error/i);
+    // A missing dispo only breaks the dials that resolve to it, so the rest of
+    // the registry and the ANI import still run.
+    expect(mockedClient.upsertDisposition).toHaveBeenCalledTimes(SYSTEM_DISPOSITIONS.length);
+    expect(mockedClient.upsertAni).toHaveBeenCalledTimes(1);
   });
 
   it("upserts each supported number against the inbound campaign id and paginates", async () => {
@@ -123,9 +169,17 @@ describe("number-import handler", () => {
 
     const result = await handler({ dryRun: true });
 
-    expect(result).toMatchObject({ fetched: 1, created: 0, campaignsEnsured: 0, dryRun: true });
+    expect(result).toMatchObject({
+      fetched: 1,
+      created: 0,
+      campaignsEnsured: 0,
+      dispositionsCreated: 0,
+      dispositionsUpdated: 0,
+      dryRun: true,
+    });
     expect(mockedClient.upsertCampaign).not.toHaveBeenCalled();
     expect(mockedClient.upsertAni).not.toHaveBeenCalled();
+    expect(mockedClient.upsertDisposition).not.toHaveBeenCalled();
   });
 
   it("throws before listing when no instance id is available", async () => {

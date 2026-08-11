@@ -2,6 +2,7 @@ import type { EventBridgeEvent } from "aws-lambda";
 import { SQSClient, SendMessageCommand } from "@aws-sdk/client-sqs";
 import { instanceIdFromArn } from "../../common/arns";
 import { outboundCampaignId } from "../../common/campaignIds";
+import { FALLBACK_DISPOSITION_NAME, UNINFORMATIVE_AMD_STATUSES } from "../../common/dispositions";
 import {
   ASSIGNED_ANI_ATTRIBUTE,
   ASSIGNED_ANI_STATUS_ATTRIBUTE,
@@ -25,17 +26,6 @@ const REQUIRED_DIAL_FIELDS = ["campaign_id", "from_number", "to_number"] as cons
 // An absent method is treated as outbound so a new Connect value cannot silently
 // drop real dials.
 const OUTBOUND_INITIATION_METHODS = ["OUTBOUND", "API", "EXTERNAL_OUTBOUND"];
-
-// AnsweringMachineDetectionStatus values that say nothing a human did not
-// already tell us; anything else is a more precise disposition than the
-// disconnect reason (voicemail, fax, SIT tones, unanswered).
-const UNINFORMATIVE_AMD_STATUSES = [
-  "ANSWERED",
-  "HUMAN_ANSWERED",
-  "UNDETECTED",
-  "AMD_NOT_APPLICABLE",
-  "AMD_UNRESOLVED",
-];
 
 let sqsClient: SQSClient | undefined;
 function sqs(): SQSClient {
@@ -142,6 +132,12 @@ export function isReportableDial(detail: ConnectContactEventDetail): boolean {
  * Picks the most specific disposition available. Answering-machine detection
  * beats the disconnect reason because "VOICEMAIL_BEEP" tells OutboundIQ far more
  * than "CUSTOMER_DISCONNECT" about how the dial ended.
+ *
+ * Every name this can return must be registered in OutboundIQ, which is why the
+ * filter and the fallback come from `common/dispositions` rather than being
+ * declared here: `POST /dials` rejects a disposition that does not exist. The
+ * one branch not covered by the registry is an explicit `disposition` attribute,
+ * which nothing sets today — see the known gaps in docs/phone-import-mapping.md.
  */
 export function resolveDisposition(
   detail: ConnectContactEventDetail,
@@ -155,7 +151,11 @@ export function resolveDisposition(
   if (amd && !UNINFORMATIVE_AMD_STATUSES.includes(amd)) {
     return amd;
   }
-  return firstNonEmpty(detail.disconnectReason, details.disconnectReason, "COMPLETED");
+  return firstNonEmpty(
+    detail.disconnectReason,
+    details.disconnectReason,
+    FALLBACK_DISPOSITION_NAME,
+  );
 }
 
 /** Maps a Connect contact event plus its enrichment onto the Dials schema. */

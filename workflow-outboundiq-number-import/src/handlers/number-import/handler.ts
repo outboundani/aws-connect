@@ -4,8 +4,14 @@ import {
   ListPhoneNumbersV2Command,
   type ListPhoneNumbersSummary,
 } from "@aws-sdk/client-connect";
-import { upsertAni, upsertCampaign, type UpsertOutcome } from "../../common/outboundiqClient";
+import {
+  upsertAni,
+  upsertCampaign,
+  upsertDisposition,
+  type UpsertOutcome,
+} from "../../common/outboundiqClient";
 import { inboundCampaignId, outboundCampaignId } from "../../common/campaignIds";
+import { SYSTEM_DISPOSITIONS } from "../../common/dispositions";
 import { AuthenticationError } from "../../common/errors";
 import { Logger } from "../../common/logger";
 import { emitMetric, standardDimensions } from "../../common/metrics";
@@ -29,6 +35,8 @@ export interface NumberImportSummary {
   skipped: number;
   errors: number;
   campaignsEnsured: number;
+  dispositionsCreated: number;
+  dispositionsUpdated: number;
   dryRun: boolean;
 }
 
@@ -87,6 +95,56 @@ async function listAllNumbers(instanceId: string, log: Logger): Promise<ListPhon
   return numbers;
 }
 
+/**
+ * Upserts the disposition registry. Every entry is attempted even if some fail,
+ * because a missing dispo only breaks the dials that resolve to that one name.
+ * Counted into `summary.errors` so the invocation still fails at the end.
+ */
+async function ensureDispositions(
+  summary: NumberImportSummary,
+  dryRun: boolean,
+  log: Logger,
+): Promise<void> {
+  if (dryRun) {
+    log.info("dry-run: would upsert dispositions", {
+      count: SYSTEM_DISPOSITIONS.length,
+      names: SYSTEM_DISPOSITIONS.map((disposition) => disposition.name),
+    });
+    return;
+  }
+
+  for (const disposition of SYSTEM_DISPOSITIONS) {
+    try {
+      const outcome: UpsertOutcome = await upsertDisposition(disposition);
+      if (outcome === "created") {
+        summary.dispositionsCreated += 1;
+        emitMetric("DispoCreated", 1, "Count", DIMENSIONS);
+      } else {
+        summary.dispositionsUpdated += 1;
+        emitMetric("DispoUpdated", 1, "Count", DIMENSIONS);
+      }
+    } catch (error) {
+      summary.errors += 1;
+      log.error("failed to upsert disposition; dials resolving to it will be rejected", {
+        disposition_id: disposition.id,
+        disposition_name: disposition.name,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      if (error instanceof AuthenticationError) {
+        emitMetric("AuthFailure", 1, "Count", DIMENSIONS);
+      } else {
+        emitMetric("DispoError", 1, "Count", DIMENSIONS);
+      }
+    }
+  }
+
+  log.info("ensured dispositions", {
+    created: summary.dispositionsCreated,
+    updated: summary.dispositionsUpdated,
+    expected: SYSTEM_DISPOSITIONS.length,
+  });
+}
+
 export async function handler(event: NumberImportEvent = {}): Promise<NumberImportSummary> {
   const log = new Logger({ handler: HANDLER });
   const dryRun = event.dryRun ?? false;
@@ -97,6 +155,8 @@ export async function handler(event: NumberImportEvent = {}): Promise<NumberImpo
     skipped: 0,
     errors: 0,
     campaignsEnsured: 0,
+    dispositionsCreated: 0,
+    dispositionsUpdated: 0,
     dryRun,
   };
   log.info("number-import invoked", { dryRun });
@@ -152,6 +212,12 @@ export async function handler(event: NumberImportEvent = {}): Promise<NumberImpo
     // Abort loudly: campaigns are a prerequisite for ANI creates.
     throw error instanceof Error ? error : new Error(String(error));
   }
+
+  // OutboundIQ rejects a `POST /dials` whose disposition does not already exist,
+  // so registering these is what makes the post-call pipeline work at all. They
+  // gate dial reporting rather than the ANI creates below, so a failure is
+  // counted and the import continues; the end-of-run throw still surfaces it.
+  await ensureDispositions(summary, dryRun, log);
 
   let numbers: ListPhoneNumbersSummary[];
   try {
@@ -220,11 +286,11 @@ export async function handler(event: NumberImportEvent = {}): Promise<NumberImpo
   log.info("number-import complete", { ...summary });
 
   // Surface partial failures as an invocation error (after logging the full
-  // summary) so the Lambda Errors alarm fires; the per-ANI error metrics above
-  // still record the granular counts.
+  // summary) so the Lambda Errors alarm fires; the per-ANI and per-disposition
+  // error metrics above still record the granular counts.
   if (summary.errors > 0) {
     throw new Error(
-      `number-import completed with ${summary.errors} error(s) of ${summary.fetched} number(s) fetched`,
+      `number-import completed with ${summary.errors} error(s) across ${SYSTEM_DISPOSITIONS.length} disposition(s) and ${summary.fetched} number(s) fetched`,
     );
   }
 
