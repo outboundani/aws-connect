@@ -99,7 +99,9 @@ the full inventory and CLI syntax.
    - `{}` — import all claimed numbers for `CONNECT_INSTANCE_ID`.
    The invocation **fails** (Lambda `Errors` alarm fires) on missing instance
    id, campaign-ensure failure, list failure, or any per-number error; the full
-   summary is logged first. A clean run returns the summary object.
+   summary is logged first. A clean run returns the summary object. See
+   [Phone Number Import Mapping](phone-import-mapping.md) for what is read from
+   Connect, what is sent to OutboundIQ, and which numbers are skipped.
 
 ## 5. Smoke test / post-deploy verification
 

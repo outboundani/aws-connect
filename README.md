@@ -76,7 +76,8 @@ is gated on a condition, so both the set and unset cases deploy. While
 `connect/source-phone-number` is `TBD` the campaign resource is skipped. A malformed
 `ALARM_SNS_EMAIL` is likewise dropped with a warning rather than failing the stack.
 Missing configuration surfaces at call time, not deploy time.
-See the [deployment runbook](docs/deployment-runbook.md).
+See the [deployment runbook](docs/deployment-runbook.md) and the
+[phone number import mapping](docs/phone-import-mapping.md).
 
 ## Runtime configuration (no redeploy)
 

@@ -99,6 +99,8 @@ instance id using the shared `campaignIds` helper (`<instance-id>-inbound` /
 the campaigns; `ani-lookup` reads it from the contact event's `InstanceARN` and
 sends `<instance-id>-outbound` as the `/assignment` `dialer_campaign`. When the
 ARN is missing, `ani-lookup` omits it and the API key's default campaign applies.
+See [Phone Number Import Mapping](phone-import-mapping.md) for the campaign and
+ANI payloads `number-import` writes.
 
 ## Manual setup runbook
 
