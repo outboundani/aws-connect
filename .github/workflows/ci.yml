@@ -21,8 +21,8 @@ jobs:
     outputs:
       components: ${{ steps.filter.outputs.changes }}
     steps:
-      - uses: actions/checkout@v4.2.2
-      - uses: dorny/paths-filter@v3.0.2
+      - uses: actions/checkout@v7.0.1
+      - uses: dorny/paths-filter@v4.0.3
         id: filter
         with:
           # Each key is a component. infra-lambdas also rebuilds when the bundled
@@ -55,8 +55,8 @@ jobs:
       matrix:
         component: ${{ fromJSON(needs.changes.outputs.components) }}
     steps:
-      - uses: actions/checkout@v4.2.2
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.0.0
         with:
           node-version: 24
           cache: npm
