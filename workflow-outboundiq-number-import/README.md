@@ -10,27 +10,11 @@ The Lambda resolves the Connect instance, ensures the OutboundIQ campaigns for t
 |---------|---------|---------|
 | `src/handlers/number-import` | Manual invoke (AWS console / CLI) | Resolves the instance alias, upserts the OutboundIQ campaigns, lists claimed Connect phone numbers (paginated), and upserts each as an ANI via `POST`/`PUT /custom/anis`. Returns a summary `{ fetched, created, updated, skipped, errors, campaignsEnsured, dryRun }`. |
 
-## Campaigns (derived from the Connect instance)
+## Field mapping
 
-For instance id `I` and its alias `A` (from `DescribeInstance`, falling back to `I`), the handler upserts two OutboundIQ campaigns (`POST`/`PUT /custom/campaigns`) before importing numbers, and aborts the import if either fails:
+Before importing numbers the handler upserts an inbound and an outbound OutboundIQ campaign derived from the Connect instance (`<instanceId>-inbound` / `<instanceId>-outbound`, named from the instance alias), then splits each claimed E.164 `PhoneNumber` into the ANI `country_code` + `number` and attaches it to the inbound campaign.
 
-| Campaign | id | name | type | inbound_pool_id |
-|----------|----|------|------|-----------------|
-| Inbound | `<I>-inbound` | `<A> Inbound` | `Inbound` | (none) |
-| Outbound | `<I>-outbound` | `<A> Outbound` | `Outbound` | `<I>-inbound` |
-
-## Field mapping (Connect `ListPhoneNumbersV2` -> OutboundIQ Create ANI)
-
-The Connect `PhoneNumber` is in E.164 (`[+][country code][subscriber number]`) and is split into the OutboundIQ `country_code` + `number`.
-
-| OutboundIQ ANI field | Source | Notes |
-|----------------------|--------|-------|
-| `country_code` | Connect `PhoneNumber` E.164 prefix | `"+1"` (US/CA) or `"+44"` (UK). Numbers in other regions are skipped (Create ANI only supports these two). |
-| `number` | Connect `PhoneNumber` without the country code | e.g. `+15611234567` -> `5611234567`. |
-| `inbound_group_id` | Inbound campaign id (`<instanceId>-inbound`) | The Connect instance id used for the `ListPhoneNumbersV2` query, suffixed `-inbound`. |
-| `is_branded` | (omitted) | Connect provides no equivalent. |
-| `brand_name` | (omitted) | Connect provides no equivalent. |
-| `carrier_id` | (omitted) | Connect provides no equivalent. |
+The field-by-field mapping, the numbers that are skipped, and the known gaps are documented in [Phone Number Import Mapping](../docs/phone-import-mapping.md).
 
 ## Shared code (`src/common`)
 

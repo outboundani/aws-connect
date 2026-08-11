@@ -11,6 +11,7 @@ import {
   isReportableDial,
   mapEventToDial,
   resolveDisposition,
+  resolveFromNumber,
   type ContactEvent,
   type ConnectContactEventDetail,
 } from "../src/handlers/post-call/handler";
@@ -71,6 +72,24 @@ async function metricsFrom(run: () => Promise<void>): Promise<string[]> {
     stdout.mockRestore();
   }
 }
+
+/** The structured log line carrying `message` that the handler wrote while `run` ran. */
+async function logLineFrom(
+  run: () => Promise<void>,
+  message: string,
+): Promise<Record<string, unknown> | undefined> {
+  const stdout = jest.spyOn(console, "log").mockImplementation(() => undefined);
+  try {
+    await run();
+    return stdout.mock.calls
+      .map(([line]) => JSON.parse(String(line)) as Record<string, unknown>)
+      .find((entry) => entry.message === message);
+  } finally {
+    stdout.mockRestore();
+  }
+}
+
+const FALLBACK_MESSAGE = "reported from_number is not the ANI recorded by ani-lookup";
 
 const CAMPAIGN_CONTACT: Contact = {
   CustomerEndpoint: { Address: "+15619876543", Type: "TELEPHONE_NUMBER" },
@@ -148,6 +167,46 @@ describe("resolveDisposition", () => {
     expect(resolveDisposition({ eventType: "DISCONNECTED", contactId: "c" }, makeDetails())).toBe(
       "COMPLETED",
     );
+  });
+});
+
+describe("resolveFromNumber", () => {
+  const detail: ConnectContactEventDetail = { eventType: "DISCONNECTED", contactId: "c" };
+
+  it("reports the recorded ANI as the assigned source", () => {
+    expect(
+      resolveFromNumber(
+        detail,
+        makeDetails({
+          systemNumber: "+15615550000",
+          attributes: { outbound_ani: "+15615551234" },
+        }),
+      ),
+    ).toEqual({ number: "+15615551234", source: "assigned-ani" });
+  });
+
+  it("reports a contact tag as the tag source when no ANI was recorded", () => {
+    expect(
+      resolveFromNumber(
+        detail,
+        makeDetails({ systemNumber: "+15615550000", tags: { from_number: "+15617778888" } }),
+      ),
+    ).toEqual({ number: "+15617778888", source: "contact-tag" });
+  });
+
+  it("falls through a blank recorded ANI to the contact's caller ID", () => {
+    expect(
+      resolveFromNumber(
+        detail,
+        makeDetails({ systemNumber: "+15615550000", attributes: { outbound_ani: "  " } }),
+      ),
+    ).toEqual({ number: "+15615550000", source: "system-endpoint" });
+  });
+
+  // Unreachable through the handler, which returns at the required-fields guard
+  // before it ever flags a fallback, so it is covered here directly.
+  it("reports no source when the contact carries no number at all", () => {
+    expect(resolveFromNumber(detail, makeDetails())).toEqual({ number: "", source: "none" });
   });
 });
 
@@ -296,6 +355,44 @@ describe("post-call handler", () => {
     ) as { from_number: string };
     expect(body.from_number).toBe("+15617778888");
     expect(metrics).toContain("FromNumberFallback");
+  });
+
+  it("records why a dial fell back so the line needs no follow-up query", async () => {
+    stubContact(CAMPAIGN_CONTACT, {});
+
+    const line = await logLineFrom(
+      () => handler(makeEvent({ initiationMethod: "OUTBOUND" })),
+      FALLBACK_MESSAGE,
+    );
+
+    expect(line).toMatchObject({
+      from_number: "+15615550000",
+      from_number_source: "system-endpoint",
+      assigned_ani: "absent",
+      ani_status: "absent",
+    });
+  });
+
+  it("distinguishes a failed ani-lookup from one that never ran", async () => {
+    stubContact(CAMPAIGN_CONTACT, { outbound_ani_status: "fallback" });
+
+    const line = await logLineFrom(
+      () => handler(makeEvent({ initiationMethod: "OUTBOUND" })),
+      FALLBACK_MESSAGE,
+    );
+
+    expect(line).toMatchObject({ from_number_source: "system-endpoint", ani_status: "fallback" });
+  });
+
+  it("names the contact tag as the source when a tag supplied the number", async () => {
+    stubContact({ ...CAMPAIGN_CONTACT, Tags: { from_number: "+15617778888" } }, {});
+
+    const line = await logLineFrom(
+      () => handler(makeEvent({ initiationMethod: "OUTBOUND" })),
+      FALLBACK_MESSAGE,
+    );
+
+    expect(line).toMatchObject({ from_number_source: "contact-tag" });
   });
 
   it("reads contact attributes against the initial contact id", async () => {

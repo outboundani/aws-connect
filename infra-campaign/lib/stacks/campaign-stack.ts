@@ -98,15 +98,15 @@ export class CampaignStack extends Stack {
       destinationKeyPrefix: "contacts/",
     });
 
-    // --- Whisper flow (ANI lookup + set caller id + greet + disconnect) ---
+    // --- Whisper flow (ANI lookup + set caller id) ---
     const whisperFlow = new connect.CfnContactFlow(this, "WhisperFlow", {
       instanceArn,
       name: resourceName(config, "whisper-flow"),
       type: "OUTBOUND_WHISPER",
-      description: "Sets outbound ANI from OutboundIQ, greets, and disconnects.",
-      // Two pre-rendered variants; CloudFormation picks one at deploy time. The
-      // placeholder variant has no fallback caller-ID action at all, so a
-      // non-E.164 value can never reach a published flow.
+      description: "Sets the outbound caller ID to the ANI OutboundIQ assigns.",
+      // There is no explicit fallback action: when the lookup returns an empty
+      // outbound_ani, Connect places the call with the queue's configured
+      // outbound caller ID, so a bad value can never reach the customer.
       content: buildWhisperFlowContent({ aniLookupArn }),
     });
 
@@ -152,7 +152,7 @@ export class CampaignStack extends Stack {
       }),
     }).node.addDependency(whisperFlow);
 
-    // --- Campaign flow (hands off to the whisper flow) ---
+    // --- Campaign flow (runs once the customer answers) ---
     const campaignFlow = new connect.CfnContactFlow(this, "CampaignFlow", {
       instanceArn,
       name: resourceName(config, "campaign-flow"),
