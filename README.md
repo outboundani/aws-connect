@@ -28,7 +28,7 @@ Each `infra-*` folder is a self-contained, independently deployable CDK app.
 | [`infra-lambdas`](infra-lambdas/) | IaC for the Typescript Lambdas: SQS + DLQ, secrets, EventBridge, alarms (packages both runtime components) |
 | [`infra-campaign`](infra-campaign/) | Contact flows, contact-list bucket, outbound campaign |
 | [`workflow-outbound-campaign`](workflow-outbound-campaign/) | Typescript Lambda runtime code: ANI lookup / post-call / reporting handlers + shared `common/` |
-| [`workflow-outboundiq-number-import`](workflow-outboundiq-number-import/) | Typescript Lambda runtime code: manual-invoke number import (Connect claimed numbers -> OutboundIQ campaigns + ANIs) |
+| [`workflow-outboundiq-number-import`](workflow-outboundiq-number-import/) | Typescript Lambda runtime code: manual-invoke number import (Connect claimed numbers -> OutboundIQ campaigns + dispositions + ANIs) |
 
 ## Stack / SSM dependency graph
 
@@ -124,5 +124,10 @@ These require the AWS console / CLI and are POC-scoped to `dev`:
 3. **Claim a phone number** in the Connect console and set `/dev/connect-poc/connect/source-phone-number`.
 4. **Onboard the instance to outbound campaigns** (Connect console) before deploying `infra-campaign`.
 5. **Load contacts** into the campaign (console/API); the S3 sample list is illustrative.
+6. **Invoke the `number-import` Lambda** (`{}`, or `{ "dryRun": true }` to preview first).
+   It registers the OutboundIQ campaigns, dispositions, and ANIs. Deploying alone
+   registers nothing, and OutboundIQ rejects a dial whose disposition does not already
+   exist, so this gates dial reporting as well as ANI assignment. Re-run after claiming
+   or releasing numbers.
 
 See each component's README for details.

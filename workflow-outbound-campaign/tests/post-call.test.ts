@@ -155,6 +155,17 @@ describe("resolveDisposition", () => {
     expect(resolveDisposition(detail, details)).toBe("CUSTOMER_DISCONNECT");
   });
 
+  // The bare legacy ERROR value would otherwise be reported as a disposition
+  // literally reading "ERROR"; the disconnect reason is always more useful.
+  it("ignores the legacy bare ERROR status but keeps AMD_ERROR", () => {
+    expect(
+      resolveDisposition(detail, makeDetails({ answeringMachineDetectionStatus: "ERROR" })),
+    ).toBe("CUSTOMER_DISCONNECT");
+    expect(
+      resolveDisposition(detail, makeDetails({ answeringMachineDetectionStatus: "AMD_ERROR" })),
+    ).toBe("AMD_ERROR");
+  });
+
   it("prefers an explicit disposition attribute over everything else", () => {
     const details = makeDetails({
       answeringMachineDetectionStatus: "VOICEMAIL_BEEP",

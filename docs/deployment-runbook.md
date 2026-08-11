@@ -98,10 +98,17 @@ the full inventory and CLI syntax.
    - `{ "dryRun": true }` — fetch/map only, no OutboundIQ writes.
    - `{}` — import all claimed numbers for `CONNECT_INSTANCE_ID`.
    The invocation **fails** (Lambda `Errors` alarm fires) on missing instance
-   id, campaign-ensure failure, list failure, or any per-number error; the full
+   id, campaign-ensure failure, list failure, or any per-item error; the full
    summary is logged first. A clean run returns the summary object. See
    [Phone Number Import Mapping](phone-import-mapping.md) for what is read from
    Connect, what is sent to OutboundIQ, and which numbers are skipped.
+
+   > This step also registers the dispositions that `POST /dials` requires, so it
+   > gates dial reporting as well as ANI assignment — the post-call verification
+   > in step 5 is not meaningful until it has run clean. Deploying alone registers
+   > nothing. On a clean run `dispositionsCreated + dispositionsUpdated` equals the
+   > full registry size; anything less means dials resolving to the missing names
+   > will be rejected, so re-run until the summary is clean.
 
 ## 5. Smoke test / post-deploy verification
 
@@ -124,6 +131,11 @@ the full inventory and CLI syntax.
   call is a valid end-to-end check: expect `DispositionEnqueued` then
   `ItemsProcessed`. Inbound and transferred contacts hit the same EventBridge
   rule and are dropped at debug level by design.
+
+  `/dials` answers `{"message": "dial queued"}`, so `ItemsProcessed` only proves
+  OutboundIQ accepted the request, not that it kept the record. Confirm the dial
+  actually appears in OutboundIQ — a disposition that was never registered
+  (step 4) is the likeliest reason for a dial that reports clean and never lands.
 - **Dial attribution**: if `FromNumberFallback` fired, the reported `from_number` did
   not come from the ANI OutboundIQ assigned. The log line names the cause itself —
   read `from_number_source`, `assigned_ani` and `ani_status` on it rather than

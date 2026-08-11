@@ -29,3 +29,17 @@ export const CampaignRequestSchema = z.object({
   inbound_pool_id: z.string().optional(),
 });
 export type CampaignRequest = z.infer<typeof CampaignRequestSchema>;
+
+/**
+ * OutboundIQ Create/Update Dispo API (`POST`/`PUT /custom/dispos`) payload.
+ * `id` is the caller's internal identifier; `name` is what `POST /dials` matches
+ * on via `disposition_name`. The values themselves live in `common/dispositions`.
+ */
+export const DispositionRequestSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  type: z.enum(["System", "Agent"]),
+  contact: z.boolean(),
+  success: z.boolean(),
+});
+export type DispositionRequest = z.infer<typeof DispositionRequestSchema>;

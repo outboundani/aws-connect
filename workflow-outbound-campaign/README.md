@@ -35,13 +35,18 @@ A `could not read contact attributes` warning means the `GetContactAttributes` r
 
 Only outbound voice contacts are reported — `OUTBOUND`, `API` and `EXTERNAL_OUTBOUND` initiation methods, which covers campaign dials and agent-initiated console test calls. Inbound, transferred, callback and monitoring contacts reach the same EventBridge rule and are dropped at debug level. Enrichment failures are rethrown so EventBridge retries and then dead-letters the event, rather than dropping a dial.
 
-`disposition_name` prefers an explicit `disposition` attribute, then `AnsweringMachineDetectionStatus` when it is more specific than a human answer (voicemail, fax, SIT tones), then the contact event's `disconnectReason`.
+`disposition_name` prefers an explicit `disposition` attribute, then `AnsweringMachineDetectionStatus` when it is more specific than a human answer (voicemail, fax, SIT tones), then the contact event's `disconnectReason`, and finally `COMPLETED`.
+
+OutboundIQ will only accept a `disposition_name` it already knows, and the Dials API matches on the **name** (unlike `campaign_id`, which matches on the id). So the names this handler emits have to be exactly the ones registered by `number-import`, which is why the answering-machine filter and the fallback name live in the shared, drift-guarded `common/dispositions.ts` rather than here. `tests/dispositions.reachability.test.ts` asserts the two sets are identical in both directions. The registry itself is documented in [Phone Number Import Mapping](../docs/phone-import-mapping.md#disposition-mapping).
+
+The one branch that registry cannot cover is the explicit `disposition` contact attribute, which is free-form and outranks everything else. Nothing sets it today; anything that starts to must have its values registered first, or those dials will be rejected.
 
 ## Shared code (`src/common`)
 
 - `outboundiqClient.ts` — typed OutboundIQ client using native `fetch` with a hard **3s timeout**; maps failures to typed errors (`ApiTimeoutError`, `AuthenticationError`, `MalformedResponseError`, `ApiRequestError`).
 - `config.ts` — resolves runtime config from **SSM Parameter Store** with a ~60s TTL cache: `outboundiq/api-base-url` (default `https://api.outboundiq.cloud`). Because this is read at runtime, the API endpoint can be repointed (e.g. to a dev endpoint) by editing the SSM parameter **without a redeploy**.
 - `campaignIds.ts` — canonical `-inbound`/`-outbound` campaign-id derivation from a Connect instance id. Duplicated verbatim in `workflow-outboundiq-number-import` and guarded by a drift test so the two copies cannot diverge. `ani-lookup` uses `outboundCampaignId(<instance-id>)` (from the contact's `InstanceARN`) as the `/assignment` `dialer_campaign`, and `post-call` reports the same id.
+- `dispositions.ts` — the disposition registry `number-import` upserts into OutboundIQ, plus the `UNINFORMATIVE_AMD_STATUSES` filter and `FALLBACK_DISPOSITION_NAME` that `post-call` resolves with. Duplicated verbatim in `workflow-outboundiq-number-import` and drift-guarded, because a name this component reports but that component never registers is a dial OutboundIQ rejects.
 - `connectContact.ts` — Amazon Connect contact access: `fetchContactDetails` (`DescribeContact` + `GetContactAttributes`) for post-call enrichment, and `recordAssignedAni` (`UpdateContactAttributes`) for `ani-lookup`. Attributes are keyed on the **initial** contact id, so both sides must agree.
 - `arns.ts` — `instanceIdFromArn`, used by both handlers to derive the instance id from the ARN on their event (no env var needed).
 - `secrets.ts` — fetches and caches the OutboundIQ API key from Secrets Manager (raw string or `{ "apiKey": "..." }`); rejects the unpopulated `CHANGE_ME` placeholder.
