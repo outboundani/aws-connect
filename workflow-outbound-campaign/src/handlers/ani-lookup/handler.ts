@@ -13,7 +13,9 @@ const DIMENSIONS = standardDimensions(HANDLER);
 /**
  * Response returned to the Amazon Connect contact flow. Connect requires a flat
  * map of string values. The flow reads `outbound_ani` to set the outbound
- * caller ID, and uses `status` to route to the Default-ANI fallback branch.
+ * caller ID; an empty value makes Connect use the queue's configured caller ID,
+ * which is the fallback. `status` is carried for flow logs and future branching
+ * — the whisper flow does not read it today.
  */
 export interface AniLookupResult {
   outbound_ani: string;

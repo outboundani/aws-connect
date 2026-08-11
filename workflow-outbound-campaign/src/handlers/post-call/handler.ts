@@ -4,6 +4,7 @@ import { instanceIdFromArn } from "../../common/arns";
 import { outboundCampaignId } from "../../common/campaignIds";
 import {
   ASSIGNED_ANI_ATTRIBUTE,
+  ASSIGNED_ANI_STATUS_ATTRIBUTE,
   fetchContactDetails,
   type ContactDetails,
 } from "../../common/connectContact";
@@ -89,6 +90,46 @@ function firstNonEmpty(...values: (string | undefined)[]): string {
   return values.find((value) => value !== undefined && value.trim() !== "") ?? "";
 }
 
+/**
+ * Where the reported `from_number` came from, most to least trustworthy. Only
+ * `assigned-ani` is evidence of the number actually presented to the prospect;
+ * the rest are approximations, which is what `FromNumberFallback` reports.
+ */
+export type FromNumberSource = "assigned-ani" | "contact-tag" | "system-endpoint" | "none";
+
+/** Contact tags, with the event's own tags winning. */
+function mergeTags(
+  detail: ConnectContactEventDetail,
+  details: ContactDetails,
+): Record<string, string> {
+  return { ...details.tags, ...detail.tags };
+}
+
+/**
+ * Resolves the number to report and where it came from. The recorded ANI wins
+ * over the contact's SystemEndpoint: the whisper flow overrides caller ID per
+ * contact, so SystemEndpoint is only the queue's configured number and may be
+ * stale or unset. The source is returned because it is the only thing that
+ * tells an operator why a dial was flagged.
+ */
+export function resolveFromNumber(
+  detail: ConnectContactEventDetail,
+  details: ContactDetails,
+): { number: string; source: FromNumberSource } {
+  const tags = mergeTags(detail, details);
+  const candidates: [FromNumberSource, string | undefined][] = [
+    ["assigned-ani", details.attributes[ASSIGNED_ANI_ATTRIBUTE]],
+    ["contact-tag", tags.from_number],
+    ["system-endpoint", details.systemNumber],
+  ];
+  for (const [source, value] of candidates) {
+    if (value !== undefined && value.trim() !== "") {
+      return { number: value, source };
+    }
+  }
+  return { number: "", source: "none" };
+}
+
 /** True for the contacts that represent a dial OutboundIQ should report. */
 export function isReportableDial(detail: ConnectContactEventDetail): boolean {
   const channelIsVoice = !detail.channel || detail.channel === "VOICE";
@@ -127,7 +168,7 @@ export function mapEventToDial(
   const createdDate = (detail.initiationTimestamp ?? datetime).slice(0, 10);
   const instanceId = instanceIdFromArn(detail.instanceArn);
   const attributes = details.attributes;
-  const tags = { ...details.tags, ...detail.tags };
+  const tags = mergeTags(detail, details);
 
   return {
     // OutboundIQ knows this instance's campaign as `<instance-id>-outbound` —
@@ -140,14 +181,7 @@ export function mapEventToDial(
     ),
     campaign_name: firstNonEmpty(attributes.campaign_name, tags.campaign_name),
     agent_name: tail(detail.agentInfo?.agentArn),
-    // The recorded ANI wins over the contact's SystemEndpoint: the whisper flow
-    // overrides caller ID per contact, so SystemEndpoint is only the queue's
-    // configured number and may be stale or unset.
-    from_number: firstNonEmpty(
-      attributes[ASSIGNED_ANI_ATTRIBUTE],
-      tags.from_number,
-      details.systemNumber,
-    ),
+    from_number: resolveFromNumber(detail, details).number,
     disposition_name: resolveDisposition(detail, details),
     to_number: firstNonEmpty(details.customerNumber, tags.to_number),
     datetime,
@@ -214,11 +248,18 @@ export async function handler(event: ContactEvent): Promise<void> {
     return;
   }
 
-  if (dial.from_number !== details.attributes[ASSIGNED_ANI_ATTRIBUTE]) {
+  const fromNumber = resolveFromNumber(detail, details);
+  if (fromNumber.source !== "assigned-ani") {
     emitMetric("FromNumberFallback", 1, "Count", DIMENSIONS);
+    // The three extra fields are what make this line diagnosable on its own:
+    // together they separate a contact that never ran the whisper flow from one
+    // whose ani-lookup ran and found nothing, without a second log query.
     log.info("reported from_number is not the ANI recorded by ani-lookup", {
       dial_id: dial.dial_id,
       from_number: dial.from_number,
+      from_number_source: fromNumber.source,
+      assigned_ani: details.attributes[ASSIGNED_ANI_ATTRIBUTE] ?? "absent",
+      ani_status: details.attributes[ASSIGNED_ANI_STATUS_ATTRIBUTE] ?? "absent",
     });
   }
 

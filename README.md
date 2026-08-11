@@ -71,12 +71,11 @@ and stops the chain if one fails.
   environments.
 
 Deploys are designed to stay green with no manual AWS configuration in place: the
-instance is onboarded to outbound campaigns automatically, and each manual call setting
-is gated on its own condition, so any combination of set and unset values deploys.
-While `connect/source-phone-number` is `TBD` the campaign omits its source number;
-while `connect/default-ani` is `TBD` the whisper flow omits its fallback caller-ID
-action. A malformed `ALARM_SNS_EMAIL` is likewise dropped with a warning rather than
-failing the stack. Missing configuration surfaces at call time, not deploy time.
+instance is onboarded to outbound campaigns automatically, and the manual call setting
+is gated on a condition, so both the set and unset cases deploy. While
+`connect/source-phone-number` is `TBD` the campaign resource is skipped. A malformed
+`ALARM_SNS_EMAIL` is likewise dropped with a warning rather than failing the stack.
+Missing configuration surfaces at call time, not deploy time.
 See the [deployment runbook](docs/deployment-runbook.md).
 
 ## Runtime configuration (no redeploy)
@@ -122,8 +121,7 @@ These require the AWS console / CLI and are POC-scoped to `dev`:
    workflow.
 2. **Populate the API key**: `aws secretsmanager put-secret-value --secret-id dev-connect-poc-outboundiq-api-key --secret-string '<key>'`.
 3. **Claim a phone number** in the Connect console and set `/dev/connect-poc/connect/source-phone-number`.
-4. **Set the default fallback ANI**: `/dev/connect-poc/connect/default-ani`.
-5. **Onboard the instance to outbound campaigns** (Connect console) before deploying `infra-campaign`.
-6. **Load contacts** into the campaign (console/API); the S3 sample list is illustrative.
+4. **Onboard the instance to outbound campaigns** (Connect console) before deploying `infra-campaign`.
+5. **Load contacts** into the campaign (console/API); the S3 sample list is illustrative.
 
 See each component's README for details.

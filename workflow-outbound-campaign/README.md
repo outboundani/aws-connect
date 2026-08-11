@@ -6,7 +6,7 @@ TypeScript (Node.js 24) Lambda runtime for the OutboundIQ x Amazon Connect outbo
 
 | Handler | Trigger | Purpose |
 |---------|---------|---------|
-| `src/handlers/ani-lookup` | Amazon Connect flow invoke (whisper flow) | Reads `prospect_phone`/`prospect_zip` from the contact, calls OutboundIQ `POST /assignment` (`real_time: true`, `e164: true`), returns `{ outbound_ani, status }`. On any API failure returns `status: "fallback"` so the flow applies the default ANI. Also records the assigned ANI on the contact (see [Dial attribution](#dial-attribution)). |
+| `src/handlers/ani-lookup` | Amazon Connect flow invoke (whisper flow) | Reads `prospect_phone`/`prospect_zip` from the contact, calls OutboundIQ `POST /assignment` (`real_time: true`, `e164: true`), returns `{ outbound_ani, status }`. On any API failure it returns an empty `outbound_ani` with `status: "fallback"`, which makes Connect place the call with the queue's configured caller ID. Also records the assigned ANI on the contact (see [Dial attribution](#dial-attribution)). |
 | `src/handlers/post-call` | EventBridge — Amazon Connect Contact Event (`DISCONNECTED`) | Enriches the contact via the Connect API, maps it to the OutboundIQ Dials schema, and enqueues it on the post-call SQS queue. |
 | `src/handlers/reporting` | SQS (post-call queue) | Posts queued dial records to OutboundIQ `POST /dials`, with partial-batch-failure reporting so only failures are retried (and eventually DLQ'd). |
 
@@ -20,7 +20,18 @@ TypeScript (Node.js 24) Lambda runtime for the OutboundIQ x Amazon Connect outbo
 | `from_number` | The `outbound_ani` contact attribute recorded by `ani-lookup`, falling back to the contact's `SystemEndpoint`. |
 | `campaign_id` | Derived as `<instance-id>-outbound`, matching the campaign `number-import` creates and `ani-lookup` assigns against. |
 
-`from_number` prefers the recorded attribute because `SystemEndpoint` is only the **queue's configured outbound caller ID**, while the whisper flow sets caller ID per contact from the ANI OutboundIQ assigned. Whenever the reported number is something other than that recorded attribute the handler emits `FromNumberFallback` and logs it, so an approximate number is never reported silently. The write in `ani-lookup` is best-effort and bounded well under Connect's 8s flow-invoke limit: if it fails the call still completes with the assigned ANI, and post-call simply falls back.
+`from_number` prefers the recorded attribute because `SystemEndpoint` is only the **queue's configured outbound caller ID**, while the whisper flow sets caller ID per contact from the ANI OutboundIQ assigned. Whenever the number comes from anywhere else the handler emits `FromNumberFallback` and logs it, so an approximate number is never reported silently. The write in `ani-lookup` is best-effort and bounded well under Connect's 8s flow-invoke limit: if it fails the call still completes with the assigned ANI, and post-call simply falls back.
+
+The fallback log line is self-contained. `from_number_source` is one of `assigned-ani`, `contact-tag`, `system-endpoint` or `none`, and `assigned_ani` and `ani_status` carry the `outbound_ani` and `outbound_ani_status` attributes (or `absent`). Together they separate the four causes:
+
+| Cause | Evidence |
+|-------|----------|
+| Agentless campaign dial — expected, not a fault | `system-endpoint`, both attributes `absent`. Connect fixes campaign caller ID at campaign-creation time and no flow can change it, so `SystemEndpoint` is the authoritative number. |
+| The contact never ran the whisper flow, e.g. an agent whose routing profile uses a different queue | `system-endpoint`, both attributes `absent` |
+| OutboundIQ assigned no ANI | `system-endpoint`, both `absent` — `ani-lookup` only writes on success. Confirm with its `NoAniAvailable` metric. |
+| The attribute write failed or timed out | `system-endpoint`, both `absent`, plus `AttributeWriteFailed` on `ani-lookup`, which alarms |
+
+A `could not read contact attributes` warning means the `GetContactAttributes` read failed rather than the ANI being missing. It is logged at warning precisely because the two are otherwise indistinguishable.
 
 Only outbound voice contacts are reported — `OUTBOUND`, `API` and `EXTERNAL_OUTBOUND` initiation methods, which covers campaign dials and agent-initiated console test calls. Inbound, transferred, callback and monitoring contacts reach the same EventBridge rule and are dropped at debug level. Enrichment failures are rethrown so EventBridge retries and then dead-letters the event, rather than dropping a dial.
 

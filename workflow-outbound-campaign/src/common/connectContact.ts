@@ -90,7 +90,10 @@ async function fetchContactAttributes(
     );
     return result.Attributes ?? {};
   } catch (error) {
-    log.debug("could not read contact attributes", {
+    // Warning, not debug: this failure is indistinguishable from a contact that
+    // never recorded an ANI, so at the default INFO level it would silently
+    // masquerade as one.
+    log.warning("could not read contact attributes", {
       error: error instanceof Error ? error.message : String(error),
     });
     return {};
