@@ -16,8 +16,6 @@ CDK app for the outbound campaign. Depends on [`infra-connect`](../infra-connect
 
 `connect/instance-arn`, `connect/instance-id`, `connect/queue-arn`, `connect/source-phone-number`, `lambda/ani-lookup-arn`.
 
-`connect/default-ani` is **not** read by this stack. It remains seeded by [`infra-connect`](../infra-connect/) as a reserved placeholder.
-
 ## Dial attribution and the agentless campaign
 
 The whisper flow can only set caller ID per contact on the path it is attached to. `updateQueueOutboundCallerConfig` makes it the queue's outbound caller flow, which runs for agent-initiated calls, and its blocks execute before the call is placed — so those dials get the ANI OutboundIQ assigned, recorded on the contact as `outbound_ani`.

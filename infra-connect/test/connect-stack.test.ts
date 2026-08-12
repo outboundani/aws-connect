@@ -112,13 +112,9 @@ describe("ConnectStack", () => {
     expect(onboarding).not.toContain("failureCode");
   });
 
-  it("seeds manual-config placeholders for the source phone number and default ANI", () => {
+  it("seeds a manual-config placeholder for the source phone number", () => {
     template.hasResourceProperties("AWS::SSM::Parameter", {
       Name: "/dev/connect-poc/connect/source-phone-number",
-      Value: "TBD",
-    });
-    template.hasResourceProperties("AWS::SSM::Parameter", {
-      Name: "/dev/connect-poc/connect/default-ani",
       Value: "TBD",
     });
   });

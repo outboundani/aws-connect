@@ -51,7 +51,6 @@ Each parameter is set in one of three ways:
 | `/dev/connect-poc/connect/instance-id` | `infra-connect` | `infra-lambdas` (number-import `CONNECT_INSTANCE_ID`), `infra-campaign` | Dynamic (deploy) | Connect instance id |
 | `/dev/connect-poc/connect/queue-arn` | `infra-connect-admin` | `infra-campaign` | Dynamic (deploy) | Connect queue ARN |
 | `/dev/connect-poc/connect/source-phone-number` | `infra-connect` | `infra-campaign` | Manual placeholder | `TBD` |
-| `/dev/connect-poc/connect/default-ani` | `infra-connect` | (reserved — nothing reads it) | Manual placeholder | `TBD` |
 
 ### `outboundiq/*` — OutboundIQ runtime configuration
 
@@ -73,6 +72,7 @@ Each parameter is set in one of three ways:
 | Parameter (dev path) | Written by | Read by | How set | Seed value |
 |----------------------|------------|---------|---------|------------|
 | `/dev/connect-poc/campaign/campaign-arn` | `infra-campaign` | (reference / diagnostics) | Dynamic (deploy) | Outbound campaign ARN |
+| `/dev/connect-poc/campaign/whisper-flow-arn` | `infra-campaign` | (reference / diagnostics) | Dynamic (deploy) | Whisper contact flow ARN |
 
 ## Producer / consumer overview
 
@@ -119,11 +119,6 @@ It is read at deploy time, so after setting it run the **Deploy (dev)** workflow
 `workflow_dispatch` to apply it, then check the campaign stack's
 `SourcePhoneNumberStatus` output to confirm what was applied. Mind the redeploy caveat
 above: a later `infra-connect` deploy resets it to `TBD`.
-
-`connect/default-ani` is seeded alongside it but is **reserved and read by nothing**.
-It was intended as a whisper-flow fallback caller ID, but no such branch exists: an
-empty `outbound_ani` already makes Connect use the queue's configured outbound caller
-ID. Setting it has no effect today.
 
 Optionally override:
 

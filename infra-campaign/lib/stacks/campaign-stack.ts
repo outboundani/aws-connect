@@ -61,9 +61,10 @@ export class CampaignStack extends Stack {
       this,
       ssmParamPath(config, "lambda/ani-lookup-arn"),
     );
+    const sourcePhoneNumberParam = ssmParamPath(config, "connect/source-phone-number");
     const sourcePhoneNumber = ssm.StringParameter.valueForStringParameter(
       this,
-      ssmParamPath(config, "connect/source-phone-number"),
+      sourcePhoneNumberParam,
     );
     // The outbound phone number is a manual console step and may still be the
     // "TBD" placeholder. Rather than publishing that into the campaign resource,
@@ -213,7 +214,7 @@ export class CampaignStack extends Stack {
       description: "Whether the campaign was created (requires a claimed phone number in SSM).",
       value: Fn.conditionIf(
         sourcePhoneNumberUnset.logicalId,
-        "pending - set /dev-connect-poc/connect/source-phone-number and re-run Deploy (dev) to create the campaign",
+        `pending - set ${sourcePhoneNumberParam} and re-run Deploy (dev) to create the campaign`,
         sourcePhoneNumber,
       ).toString(),
     });

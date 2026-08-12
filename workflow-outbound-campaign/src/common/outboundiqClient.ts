@@ -35,8 +35,8 @@ async function authHeaders(): Promise<Record<string, string>> {
 
 /**
  * Executes a POST against OutboundIQ with a hard 3s timeout. Maps transport and
- * HTTP-status failures onto typed errors so callers can react (e.g. fall back to
- * a default ANI).
+ * HTTP-status failures onto typed errors so callers can react (e.g. return an
+ * empty ANI so the call falls back to the queue's caller ID).
  */
 async function post(path: string, body: unknown): Promise<unknown> {
   const baseUrl = await getApiBaseUrl();

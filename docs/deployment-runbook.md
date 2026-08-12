@@ -71,8 +71,7 @@ the full inventory and CLI syntax.
    `connect/source-phone-number` (E.164). It is read at deploy time, so afterwards
    run the **Deploy (dev)** workflow via `workflow_dispatch` to apply it — it deploys
    all four stacks and needs no code change. Confirm via the
-   `SourcePhoneNumberStatus` output on the campaign stack. `connect/default-ani` is
-   seeded alongside it but is reserved and read by nothing; setting it has no effect.
+   `SourcePhoneNumberStatus` output on the campaign stack.
 3. **Alarm subscription**: set the `ALARM_SNS_EMAIL` repository variable and the
    next deploy creates the subscription. Confirm it from the email AWS sends. A value
    that is not a single valid address is ignored with a synth warning rather than
@@ -117,10 +116,10 @@ the full inventory and CLI syntax.
   `SUCCEEDED`. Verify this first; the campaign stack depends on it.
 - **SSM**: `aws ssm get-parameters-by-path --path /dev/connect-poc --recursive
   --query "Parameters[].{Name:Name,Value:Value}" --output table` — confirm no
-  `TBD`/`CHANGE_ME` remain, apart from the reserved `connect/default-ani`. Until they
-  are set the deploy is still green but no campaign exists and OutboundIQ calls are
-  rejected. The campaign stack's `SourcePhoneNumberStatus` output reports the same
-  thing, as applied by the last deploy.
+  `TBD`/`CHANGE_ME` remain. Until they are set the deploy is still green but no
+  campaign exists and OutboundIQ calls are rejected. The campaign stack's
+  `SourcePhoneNumberStatus` output reports the same thing, as applied by the
+  last deploy.
 - **ANI lookup**: place (or simulate) an outbound campaign call and confirm the
   whisper flow sets the ANI; check the `ani-lookup` logs and the
   `AniAssignedSuccess` metric.
