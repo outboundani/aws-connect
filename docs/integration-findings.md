@@ -7,7 +7,9 @@ as the outbound caller ID before the call is placed.
 It complements the [Post-Call Architecture](post-call-architecture.md), which
 covers the reporting half of the round trip, and the
 [Integration Test Plan](integration-test-plan.md), which is where the measured
-results that close out this verdict are recorded.
+results that close out this verdict are recorded. The recommended alternative for
+the campaign path is designed in [Orchestrated
+Dialing](orchestrated-dialing.md).
 
 ## Verdict
 
@@ -138,7 +140,8 @@ alternative most likely to change as the Campaigns V2 API evolves.
 JSONPath `CallerId` is exactly this technique, and it works — on the flow that
 executes before placement. Applied to any flow that runs post-answer it has no
 effect on what the prospect saw. So this is not a new alternative; it is a
-restatement of the validated path.
+restatement of the validated path, and it is confined to agent-initiated calls
+for the reason given below.
 
 ### `StartOutboundVoiceContact` (the recommended path)
 
@@ -147,13 +150,33 @@ call, which is precisely the per-prospect control the campaign path lacks. The
 dialing decision moves out of Connect Campaigns and into a caller that asks
 OutboundIQ for an ANI and then places the call with it.
 
+**The whisper flow cannot be reused on this path.** This is worth stating
+plainly, because reusing the validated flow is the first thing anyone tries. Two
+independent reasons:
+
+1. Outbound whisper flows are agent-only. Per [AWS contact initiation
+   methods](https://docs.aws.amazon.com/connect/latest/adminguide/contact-initiation-methods.html),
+   they run when an agent places a call from the CCP; a contact created by
+   `StartOutboundVoiceContact` plays an **inbound**-type flow after the customer
+   answers, with no whisper flow at any point.
+2. The API rejects the flow type. Passing an `OUTBOUND_WHISPER` flow id fails
+   with `InvalidParameterException: ContactFlow type is invalid`.
+
+The flow is not needed, because `SourcePhoneNumber` is the same control one layer
+up. What carries across is the OutboundIQ contract, not the flow. Note also that
+`ContactFlowId` is required, so an inbound flow must exist even though nothing it
+does can affect the number presented — placement precedes flow execution, the
+same ordering that made the campaign flow a no-op.
+
 The trade-off is real and should not be glossed over: adopting it means giving
 up what Connect Campaigns provides out of the box — pacing, retry and attempt
-scheduling, answering-machine detection wiring, and campaign-level compliance
-controls — or rebuilding those in the orchestration layer. That is a production
-architecture decision with meaningful scope, not a configuration change, and it
-belongs in the [Production Roadmap](production-roadmap.md) rather than being
-settled here.
+scheduling, and campaign-level compliance controls — or rebuilding those in the
+orchestration layer. Answering-machine detection is the exception: it survives
+via `AnswerMachineDetectionConfig` and `TrafficType: "CAMPAIGN"` on the API
+request. This is a production architecture decision with meaningful scope, not a
+configuration change; it is designed in [Orchestrated
+Dialing](orchestrated-dialing.md) and sequenced in the [Production
+Roadmap](production-roadmap.md).
 
 ## Recommendation
 
@@ -162,7 +185,9 @@ settled here.
 2. Do not represent the agentless campaign path as ANI-optimizing. It reports
    dials correctly and presents the campaign's fixed number.
 3. Scope `StartOutboundVoiceContact` as the production dialing path, including
-   the pacing and retry responsibilities that come with it.
+   the pacing and retry responsibilities that come with it. [Orchestrated
+   Dialing](orchestrated-dialing.md) is the design; note that it reuses the
+   OutboundIQ contract rather than the whisper flow, which cannot run there.
 4. Confirm the Campaigns V2 assessment above with AWS before committing the
    roadmap, since it is the one finding here that depends on a service
    limitation rather than on observed behaviour.

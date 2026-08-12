@@ -5,8 +5,10 @@ OutboundIQ can deploy for customers, and how the follow-on Marketplace work
 sequences behind it.
 
 Grounded in what the POC actually established — see [Integration
-Findings](integration-findings.md) for the verdict and [Post-Call
-Architecture](post-call-architecture.md) for the reporting design.
+Findings](integration-findings.md) for the verdict, [Post-Call
+Architecture](post-call-architecture.md) for the reporting design, and
+[Orchestrated Dialing](orchestrated-dialing.md) for the detailed design of the
+dialing path this roadmap recommends.
 
 > **Effort estimates and calendar dates are deliberately blank.** They need the
 > delivery team's input and should not be inferred from this document. Everything
@@ -76,8 +78,10 @@ Changes from the POC, and why:
   needs per-prospect ANI. `StartOutboundVoiceContact` accepts a
   `SourcePhoneNumber` per call, which is the control the campaign path lacks.
   This is the decision with the most scope attached, because Connect Campaigns
-  currently supplies pacing, attempt scheduling and answering-machine wiring that
-  would have to be provided by the orchestrator instead.
+  currently supplies pacing, attempt scheduling and compliance controls that
+  would have to be provided by the orchestrator instead. Answering-machine
+  detection is the exception and carries over on the API request. Designed in
+  [Orchestrated Dialing](orchestrated-dialing.md).
 - **The inventory import becomes scheduled and reconciling** rather than
   manual-invoke only, so released numbers do not linger in OutboundIQ.
 - **Everything is parameterised per customer** — API endpoint, API key, Connect
@@ -106,6 +110,27 @@ Sequenced. Dependencies are noted where one item blocks another.
 | P1.3 | Prototype `StartOutboundVoiceContact` with per-call `SourcePhoneNumber` | P1.2 | |
 | P1.4 | Design pacing, attempt scheduling and retry for the orchestrator | P1.3 | |
 | P1.5 | Confirm how answering-machine detection is obtained on the orchestrated path | P1.3 | |
+
+**P1.3 is designed but not built.** [Orchestrated
+Dialing](orchestrated-dialing.md) specifies the state machine, the resolver
+Lambda, the inbound flow, and the IAM and SSM inventory in enough detail to
+implement directly. Two things it settles that change the items around it:
+
+- **P1.4 has a starting point.** Section 8 of that document establishes that
+  pacing is bound by the concurrent-active-calls quota rather than by the
+  `StartOutboundVoiceContact` rate limit, gives the arithmetic, and sketches the
+  attempt ledger and retry policy. It also flags calling-window and time-zone
+  compliance, which the original framing of this phase did not name and which is
+  the least visible thing lost by leaving Connect Campaigns.
+- **P1.5 is largely answered.** Answering-machine detection survives the move
+  via `AnswerMachineDetectionConfig` with `TrafficType: "CAMPAIGN"`, confirmed
+  against an AWS sample. What remains is verifying it end to end on this
+  instance.
+
+One correction to carry forward: the design cannot reuse the validated whisper
+flow, because outbound whisper flows run only for agent-initiated calls. It
+reuses the OutboundIQ contract instead. See [Integration
+Findings](integration-findings.md#startoutboundvoicecontact-the-recommended-path).
 
 ### Phase 2 — Harden the integration
 

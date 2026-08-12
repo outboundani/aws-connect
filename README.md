@@ -27,7 +27,9 @@ differently once built, both documented in
 - **Per-contact ANI works only on agent-initiated calls.** Agentless campaign
   dials take their caller ID from the campaign's fixed
   `ConnectSourcePhoneNumber`, set at campaign-creation time, so no flow or Lambda
-  can vary it per prospect.
+  can vary it per prospect. [Orchestrated
+  Dialing](docs/orchestrated-dialing.md) designs the way around this; it is not
+  built.
 
 ## Documentation
 
@@ -37,6 +39,7 @@ differently once built, both documented in
 | [Deployment Runbook](docs/deployment-runbook.md) | How to stand the environment up, configure it, and recover |
 | [Operators Manual](docs/operators-manual.md) | Every SSM parameter: who writes it, who reads it, how it is set |
 | [Integration Findings](docs/integration-findings.md) | Whether the whisper flow + Lambda pattern works, and the alternatives assessed |
+| [Orchestrated Dialing](docs/orchestrated-dialing.md) | Design (not built) for per-contact ANI on agentless dials via `StartOutboundVoiceContact` |
 | [Post-Call Architecture](docs/post-call-architecture.md) | Disposition reporting: event source rationale, field mapping, retries, scaling |
 | [Phone Number Import Mapping](docs/phone-import-mapping.md) | Field-level mapping from Connect phone inventory to OutboundIQ |
 | [Integration Test Plan](docs/integration-test-plan.md) | Call matrix, error scenarios, latency method, pass/fail criteria |

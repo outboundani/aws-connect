@@ -60,6 +60,36 @@ campaign path specifically to confirm the documented constraint.
 | 4 | Agentless campaign dial | Trigger a campaign dial to a loaded contact | The campaign's fixed `ConnectSourcePhoneNumber` is presented; no `outbound_ani` on the contact; `post-call` emits `FromNumberFallback` with `from_number_source: system-endpoint`. **This is expected behaviour, not a defect** |
 | 5 | Answering machine | Dial a destination that reaches voicemail | Disposition resolves from answering-machine detection (for example `VOICEMAIL_BEEP`) rather than the disconnect reason |
 
+## Orchestrated dialing cases
+
+These apply only once [Orchestrated Dialing](orchestrated-dialing.md) is built,
+and are recorded here so the matrix does not need re-deriving then. They are the
+agentless equivalents of cases 1 to 3 and 5, and they are the cases that would
+make case 4's constraint no longer the whole story for agentless dials.
+
+Prerequisite beyond those above: the dialer state machine deployed, and the
+contact list loaded with prospects in at least two distinct area codes or ZIPs.
+
+| # | Case | Setup | Expected |
+|---|------|-------|----------|
+| 6 | Happy path, agentless | Start the dialer state machine over a two-contact list | Each prospect sees the ANI OutboundIQ assigned for them; `outbound_ani` present on both contacts; `post-call` reports `from_number_source: assigned-ani` |
+| 7 | Per-contact selection, agentless | Contacts in different area codes or ZIPs within one execution | Different ANIs on the two dials, proving per-contact selection rather than the campaign's fixed number. **This is the case that closes the POC's largest open finding** |
+| 8 | ANI unavailable | Exhaust the ANI pool, or use a prospect for which OutboundIQ returns none | The dial still places, on the queue's outbound caller ID, via the `QueueId` fallback state; `NoAniAvailable` emitted; `FromNumberFallback` emitted |
+| 9 | Unclaimed source number | Release a number in Connect that OutboundIQ still holds, then dial a prospect it would be assigned to | The assigned-ANI state fails with `InvalidParameterException`, the catch routes to the queue fallback, and the prospect is still called rather than the row being lost |
+| 10 | Answering machine, agentless | Dial a destination that reaches voicemail | `CheckOutboundCallStatus` takes a voicemail branch in the flow logs, and the disposition resolves from AMD rather than the disconnect reason, confirming `TrafficType: "CAMPAIGN"` carried AMD through |
+| 11 | Pacing | A list of at least ten contacts in one execution | Dials are spaced by the `Wait` interval; no `CallsBreachingActiveCallsQuota` datapoints and no throttling retries in the execution history |
+
+Two observations to record while running these, because they inform production
+decisions rather than pass or fail:
+
+- **Where the latency lands.** Off the flow path there is no 8s Connect ceiling,
+  so measure `resolve-dial-ani` against the sub-2-second target on its own terms.
+  The `ani-lookup` 6400ms duration alarm threshold does not apply.
+- **Whether case 9 is reachable at all.** If OutboundIQ only ever returns numbers
+  claimed on the instance, the catch is a never-taken safety net. That is worth
+  knowing either way — see [Orchestrated
+  Dialing](orchestrated-dialing.md#10-still-open).
+
 ## Error scenario tests
 
 The SOW requires three: Lambda timeout beyond 8s, function error, and invalid
@@ -112,3 +142,7 @@ constraint rather than a defect in this integration — see [Integration
 Findings](integration-findings.md#what-was-invalidated-and-why). It is tested to
 confirm the constraint behaves as described and that those dials still report
 accurately.
+
+Cases 6 to 11 are likewise excluded, for the opposite reason: they test
+infrastructure that does not exist yet. They become the pass criteria for
+orchestrated dialing when it is built, with case 7 as the decisive one.
