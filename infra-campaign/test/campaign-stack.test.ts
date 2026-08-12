@@ -101,6 +101,11 @@ describe("CampaignStack", () => {
     expect(campaign?.Condition).toBe("SourcePhoneNumberSet");
   });
 
+  it("points the phone number status output at the parameter the stack reads", () => {
+    const status = JSON.stringify(template.findOutputs("SourcePhoneNumberStatus"));
+    expect(status).toContain("/dev/connect-poc/connect/source-phone-number");
+  });
+
   it("deploys the sample contact list", () => {
     template.resourceCountIs("Custom::CDKBucketDeployment", 1);
   });

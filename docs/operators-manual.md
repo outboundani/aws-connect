@@ -72,6 +72,7 @@ Each parameter is set in one of three ways:
 | Parameter (dev path) | Written by | Read by | How set | Seed value |
 |----------------------|------------|---------|---------|------------|
 | `/dev/connect-poc/campaign/campaign-arn` | `infra-campaign` | (reference / diagnostics) | Dynamic (deploy) | Outbound campaign ARN |
+| `/dev/connect-poc/campaign/whisper-flow-arn` | `infra-campaign` | (reference / diagnostics) | Dynamic (deploy) | Whisper contact flow ARN |
 
 ## Producer / consumer overview
 
