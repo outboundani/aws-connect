@@ -2,9 +2,13 @@ import { readFileSync } from "fs";
 import { join } from "path";
 import {
   inboundCampaignId,
+  inboundCampaignName,
   outboundCampaignId,
+  outboundCampaignName,
   INBOUND_CAMPAIGN_SUFFIX,
+  INBOUND_CAMPAIGN_NAME_SUFFIX,
   OUTBOUND_CAMPAIGN_SUFFIX,
+  OUTBOUND_CAMPAIGN_NAME_SUFFIX,
 } from "../src/common/campaignIds";
 
 // This module is duplicated verbatim in each self-contained workflow component
@@ -32,6 +36,15 @@ describe("campaignIds", () => {
     expect(outboundCampaignId("abc")).toBe(`abc${OUTBOUND_CAMPAIGN_SUFFIX}`);
     expect(inboundCampaignId("abc")).toBe("abc-inbound");
     expect(outboundCampaignId("abc")).toBe("abc-outbound");
+  });
+
+  // These are the names this handler registers the campaigns under, and the
+  // names post-call must reproduce for OutboundIQ to match a reported dial.
+  it("derives inbound/outbound names from the shared suffixes", () => {
+    expect(inboundCampaignName("acme-dev")).toBe(`acme-dev${INBOUND_CAMPAIGN_NAME_SUFFIX}`);
+    expect(outboundCampaignName("acme-dev")).toBe(`acme-dev${OUTBOUND_CAMPAIGN_NAME_SUFFIX}`);
+    expect(inboundCampaignName("acme-dev")).toBe("acme-dev Inbound");
+    expect(outboundCampaignName("acme-dev")).toBe("acme-dev Outbound");
   });
 
   it("stays byte-identical to the outbound-campaign copy (no drift)", () => {

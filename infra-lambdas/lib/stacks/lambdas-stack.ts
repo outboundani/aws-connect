@@ -135,6 +135,40 @@ export class LambdasStack extends Stack {
     postCallFn.function.addToRolePolicy(
       contactResourcePolicy(["connect:DescribeContact", "connect:GetContactAttributes"]),
     );
+    // The instance alias is the base of the OutboundIQ campaign name, and
+    // OutboundIQ matches dials on that name, so post-call must resolve it rather
+    // than report an empty one. Read-only and scoped to this instance.
+    postCallFn.function.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ["connect:DescribeInstance"],
+        resources: [
+          this.formatArn({
+            service: "connect",
+            resource: "instance",
+            resourceName: connectInstanceId,
+          }),
+        ],
+      }),
+    );
+    // Queue and agent ids are reported as skill_name/agent_name; resolving them
+    // to names is cosmetic, so these lookups degrade to the id if denied.
+    postCallFn.function.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ["connect:DescribeQueue", "connect:DescribeUser"],
+        resources: [
+          this.formatArn({
+            service: "connect",
+            resource: "instance",
+            resourceName: `${connectInstanceId}/queue/*`,
+          }),
+          this.formatArn({
+            service: "connect",
+            resource: "instance",
+            resourceName: `${connectInstanceId}/agent/*`,
+          }),
+        ],
+      }),
+    );
 
     // Amazon Connect publishes contact events to the account default event bus
     // automatically (no integration/enablement step needed); delivery is

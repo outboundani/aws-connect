@@ -85,6 +85,27 @@ describe("LambdasStack", () => {
     }
   });
 
+  // post-call reports the instance alias as the OutboundIQ campaign name, which
+  // is what OutboundIQ matches a dial on, and resolves queue/agent ids to names.
+  it("grants the post-call Lambda the Connect reads behind the reported names", () => {
+    for (const actions of [
+      ["connect:DescribeInstance"],
+      ["connect:DescribeQueue", "connect:DescribeUser"],
+    ]) {
+      template.hasResourceProperties("AWS::IAM::Policy", {
+        PolicyDocument: {
+          Statement: Match.arrayWith([
+            Match.objectLike({
+              Action: actions.length === 1 ? actions[0] : Match.arrayWith(actions),
+              Effect: "Allow",
+              Resource: Match.anyValue(),
+            }),
+          ]),
+        },
+      });
+    }
+  });
+
   it("creates a post-call queue with a DLQ after 3 receives and 14-day retention", () => {
     template.hasResourceProperties("AWS::SQS::Queue", {
       MessageRetentionPeriod: 1209600, // 14 days

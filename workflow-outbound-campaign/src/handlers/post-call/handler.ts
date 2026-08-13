@@ -1,12 +1,15 @@
 import type { EventBridgeEvent } from "aws-lambda";
 import { SQSClient, SendMessageCommand } from "@aws-sdk/client-sqs";
 import { instanceIdFromArn } from "../../common/arns";
-import { outboundCampaignId } from "../../common/campaignIds";
+import { outboundCampaignId, outboundCampaignName } from "../../common/campaignIds";
 import { FALLBACK_DISPOSITION_NAME, UNINFORMATIVE_AMD_STATUSES } from "../../common/dispositions";
 import {
   ASSIGNED_ANI_ATTRIBUTE,
   ASSIGNED_ANI_STATUS_ATTRIBUTE,
   fetchContactDetails,
+  fetchInstanceAlias,
+  fetchQueueName,
+  fetchUserName,
   type ContactDetails,
 } from "../../common/connectContact";
 import { Logger } from "../../common/logger";
@@ -18,7 +21,13 @@ const DIMENSIONS = standardDimensions(HANDLER);
 
 // Fields OutboundIQ needs to attribute a dial. Records missing any of them are
 // low-quality and are skipped rather than reported as empty strings.
-const REQUIRED_DIAL_FIELDS = ["campaign_id", "from_number", "to_number"] as const;
+//
+// `campaign_name` is here as a tripwire rather than a real filter: OutboundIQ
+// matches dials on the campaign NAME, and an empty one is accepted by the API
+// and then never shown in the dashboard. The derivation below cannot produce an
+// empty name, so if this ever fires the derivation is broken and skipping the
+// dial loudly beats posting it into a void.
+const REQUIRED_DIAL_FIELDS = ["campaign_id", "campaign_name", "from_number", "to_number"] as const;
 
 // Initiation methods that represent a dial OutboundIQ should report: campaign
 // dials and agent-initiated calls (including console test calls) both land here.
@@ -158,10 +167,26 @@ export function resolveDisposition(
   );
 }
 
+/**
+ * Human-readable labels resolved from Connect ids by `resolveNames`. They are
+ * passed in rather than looked up during mapping so the mapper stays pure, and
+ * required rather than optional so a caller cannot silently omit them and
+ * reintroduce the empty `campaign_name` this exists to prevent.
+ */
+export interface DialNames {
+  /** Connect instance alias; the base of the OutboundIQ campaign name. */
+  instanceAlias: string;
+  /** Queue name, or the queue id when it could not be resolved. */
+  queueName: string;
+  /** Agent username, or the user id when it could not be resolved. */
+  agentName: string;
+}
+
 /** Maps a Connect contact event plus its enrichment onto the Dials schema. */
 export function mapEventToDial(
   detail: ConnectContactEventDetail,
   details: ContactDetails,
+  names: DialNames,
 ): PostDialRequest {
   const datetime =
     detail.disconnectTimestamp ?? detail.initiationTimestamp ?? new Date().toISOString();
@@ -179,8 +204,14 @@ export function mapEventToDial(
       tags.campaign_id,
       instanceId ? outboundCampaignId(instanceId) : undefined,
     ),
-    campaign_name: firstNonEmpty(attributes.campaign_name, tags.campaign_name),
-    agent_name: tail(detail.agentInfo?.agentArn),
+    // OutboundIQ matches dials on the campaign name, so the derived name is the
+    // floor rather than a nicety: an empty one is accepted and never surfaced.
+    campaign_name: firstNonEmpty(
+      attributes.campaign_name,
+      tags.campaign_name,
+      outboundCampaignName(names.instanceAlias),
+    ),
+    agent_name: names.agentName,
     from_number: resolveFromNumber(detail, details).number,
     disposition_name: resolveDisposition(detail, details),
     to_number: firstNonEmpty(details.customerNumber, tags.to_number),
@@ -189,7 +220,7 @@ export function mapEventToDial(
     zip: firstNonEmpty(attributes.prospect_zip, tags.zip),
     sys_created_date_original: createdDate,
     total_dial_attempts: firstNonEmpty(attributes.total_dial_attempts, tags.total_dial_attempts),
-    skill_name: tail(detail.queueInfo?.queueArn),
+    skill_name: names.queueName,
     lead_source: firstNonEmpty(attributes.lead_source, tags.lead_source),
     dial_id: detail.contactId,
   };
@@ -235,8 +266,12 @@ export async function handler(event: ContactEvent): Promise<void> {
     return;
   }
 
-  const details = await enrich(instanceId, detail, log);
-  const dial = mapEventToDial(detail, details);
+  // Independent reads, so they overlap rather than queue up behind each other.
+  const [details, names] = await Promise.all([
+    enrich(instanceId, detail, log),
+    resolveNames(instanceId, detail, log),
+  ]);
+  const dial = mapEventToDial(detail, details, names);
 
   const missingFields = REQUIRED_DIAL_FIELDS.filter((field) => !dial[field]);
   if (missingFields.length > 0) {
@@ -275,6 +310,41 @@ export async function handler(event: ContactEvent): Promise<void> {
   } catch (error) {
     emitMetric("DispositionEnqueueFailed", 1, "Count", DIMENSIONS);
     log.error("failed to enqueue disposition", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    throw error;
+  }
+}
+
+/**
+ * Resolves the Connect ids on the event into the labels OutboundIQ reports.
+ *
+ * Only the alias can fail the record: it feeds the campaign name OutboundIQ
+ * matches on, so a bad value loses the dial silently and the failure is
+ * rethrown to reach the EventBridge retry, exactly as `enrich` does. The queue
+ * and agent lookups swallow their own failures and fall back to the id, because
+ * nothing matches on them and a GUID label is only a cosmetic regression.
+ */
+async function resolveNames(
+  instanceId: string,
+  detail: ConnectContactEventDetail,
+  log: Logger,
+): Promise<DialNames> {
+  const queueId = tail(detail.queueInfo?.queueArn);
+  const agentId = tail(detail.agentInfo?.agentArn);
+
+  try {
+    const [instanceAlias, queueName, agentName] = await Promise.all([
+      fetchInstanceAlias(instanceId),
+      queueId ? fetchQueueName(instanceId, queueId, log) : Promise.resolve(""),
+      agentId ? fetchUserName(instanceId, agentId, log) : Promise.resolve(""),
+    ]);
+    return { instanceAlias, queueName, agentName };
+  } catch (error) {
+    emitMetric("ContactLookupFailed", 1, "Count", DIMENSIONS);
+    log.error("failed to resolve the Connect instance alias", {
+      dial_id: detail.contactId,
+      instance_id: instanceId,
       error: error instanceof Error ? error.message : String(error),
     });
     throw error;
