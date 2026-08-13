@@ -9,8 +9,10 @@ import {
 import {
   CampaignRequestSchema,
   CreateAniRequestSchema,
+  DispositionRequestSchema,
   type CampaignRequest,
   type CreateAniRequest,
+  type DispositionRequest,
 } from "./types";
 
 // Batch import is not latency-sensitive (unlike the real-time /assignment call),
@@ -20,6 +22,7 @@ const REQUEST_TIMEOUT_MS = 10_000;
 // The Create/Update endpoints live under the OutboundIQ `/custom` base path.
 const ANIS_PATH = "/custom/anis";
 const CAMPAIGNS_PATH = "/custom/campaigns";
+const DISPOS_PATH = "/custom/dispos";
 
 type HttpMethod = "POST" | "PUT";
 
@@ -114,6 +117,14 @@ function validatedCampaign(input: CampaignRequest): CampaignRequest {
   return parsed.data;
 }
 
+function validatedDisposition(input: DispositionRequest): DispositionRequest {
+  const parsed = DispositionRequestSchema.safeParse(input);
+  if (!parsed.success) {
+    throw new MalformedResponseError(DISPOS_PATH, parsed.error.message);
+  }
+  return parsed.data;
+}
+
 /** Creates an ANI in OutboundIQ (`POST /custom/anis`). */
 export async function createAni(input: CreateAniRequest): Promise<void> {
   await request("POST", ANIS_PATH, validatedAni(input));
@@ -142,4 +153,19 @@ export async function updateCampaign(input: CampaignRequest): Promise<void> {
 /** Idempotent create-or-update of a Campaign. */
 export async function upsertCampaign(input: CampaignRequest): Promise<UpsertOutcome> {
   return upsert(CAMPAIGNS_PATH, validatedCampaign(input));
+}
+
+/** Creates a Dispo in OutboundIQ (`POST /custom/dispos`). */
+export async function createDisposition(input: DispositionRequest): Promise<void> {
+  await request("POST", DISPOS_PATH, validatedDisposition(input));
+}
+
+/** Updates an existing Dispo in OutboundIQ (`PUT /custom/dispos`). */
+export async function updateDisposition(input: DispositionRequest): Promise<void> {
+  await request("PUT", DISPOS_PATH, validatedDisposition(input));
+}
+
+/** Idempotent create-or-update of a Dispo. */
+export async function upsertDisposition(input: DispositionRequest): Promise<UpsertOutcome> {
+  return upsert(DISPOS_PATH, validatedDisposition(input));
 }

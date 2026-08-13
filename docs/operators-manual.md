@@ -51,7 +51,6 @@ Each parameter is set in one of three ways:
 | `/dev/connect-poc/connect/instance-id` | `infra-connect` | `infra-lambdas` (number-import `CONNECT_INSTANCE_ID`), `infra-campaign` | Dynamic (deploy) | Connect instance id |
 | `/dev/connect-poc/connect/queue-arn` | `infra-connect-admin` | `infra-campaign` | Dynamic (deploy) | Connect queue ARN |
 | `/dev/connect-poc/connect/source-phone-number` | `infra-connect` | `infra-campaign` | Manual placeholder | `TBD` |
-| `/dev/connect-poc/connect/default-ani` | `infra-connect` | `infra-campaign` | Manual placeholder | `TBD` |
 
 ### `outboundiq/*` — OutboundIQ runtime configuration
 
@@ -73,6 +72,7 @@ Each parameter is set in one of three ways:
 | Parameter (dev path) | Written by | Read by | How set | Seed value |
 |----------------------|------------|---------|---------|------------|
 | `/dev/connect-poc/campaign/campaign-arn` | `infra-campaign` | (reference / diagnostics) | Dynamic (deploy) | Outbound campaign ARN |
+| `/dev/connect-poc/campaign/whisper-flow-arn` | `infra-campaign` | (reference / diagnostics) | Dynamic (deploy) | Whisper contact flow ARN |
 
 ## Producer / consumer overview
 
@@ -85,7 +85,7 @@ flowchart LR
   runtime["workflow-* Lambdas (runtime)"]
 
   connect -->|"connect/instance-arn, instance-id"| admin
-  connect -->|"connect/instance-arn, instance-id, source-phone-number, default-ani"| campaign
+  connect -->|"connect/instance-arn, instance-id, source-phone-number"| campaign
   connect -->|"connect/instance-id"| lambdas
   admin -->|"connect/queue-arn"| campaign
   lambdas -->|"lambda/ani-lookup-arn"| campaign
@@ -99,30 +99,26 @@ instance id using the shared `campaignIds` helper (`<instance-id>-inbound` /
 the campaigns; `ani-lookup` reads it from the contact event's `InstanceARN` and
 sends `<instance-id>-outbound` as the `/assignment` `dialer_campaign`. When the
 ARN is missing, `ani-lookup` omits it and the API key's default campaign applies.
+See [Phone Number Import Mapping](phone-import-mapping.md) for the campaign and
+ANI payloads `number-import` writes.
 
 ## Manual setup runbook
 
-These are the only parameters an operator must set by hand. Everything else is
+This is the only parameter an operator must set by hand. Everything else is
 populated automatically at deploy.
 
-Neither one blocks a deploy, and neither depends on the other: `infra-campaign` gates
-each on its own CloudFormation condition. While `connect/source-phone-number` is
-`TBD` the campaign is created with no source phone number; while
-`connect/default-ani` is `TBD` the whisper flow is published without its fallback
-caller-ID action. Either way calls fall back to the outbound caller ID of the queue
-behind the flow instead of the stack failing to deploy, and a `TBD` placeholder never
-reaches a published flow. Set them whenever the number is claimed — one at a time is
-fine.
+It does not block a deploy: `infra-campaign` gates the campaign resource on a
+CloudFormation condition, so while `connect/source-phone-number` is `TBD` the campaign
+is skipped rather than the stack failing, and a `TBD` placeholder never reaches a
+published flow. Set it whenever the number is claimed.
 
 1. `connect/source-phone-number` — the claimed outbound source phone number in
    E.164 (owned by `infra-connect`).
-2. `connect/default-ani` — the fallback outbound ANI in E.164, used when the
-   OutboundIQ lookup fails (owned by `infra-connect`).
 
-Both are read at deploy time, so after setting them run the **Deploy (dev)**
-workflow via `workflow_dispatch` to apply them, then check the campaign stack's
-`SourcePhoneNumberStatus` and `DefaultAniStatus` outputs to confirm what was applied.
-Mind the redeploy caveat above: a later `infra-connect` deploy resets them to `TBD`.
+It is read at deploy time, so after setting it run the **Deploy (dev)** workflow via
+`workflow_dispatch` to apply it, then check the campaign stack's
+`SourcePhoneNumberStatus` output to confirm what was applied. Mind the redeploy caveat
+above: a later `infra-connect` deploy resets it to `TBD`.
 
 Optionally override:
 
@@ -139,9 +135,8 @@ aws ssm put-parameter \
   --overwrite
 ```
 
-Repeat for `connect/default-ani` and (if needed) `outboundiq/api-base-url`. You
-can also edit these in the AWS console under
-Systems Manager > Parameter Store.
+Repeat for `outboundiq/api-base-url` if needed. You can also edit these in the AWS
+console under Systems Manager > Parameter Store.
 
 ### Verifying
 

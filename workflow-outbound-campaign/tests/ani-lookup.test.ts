@@ -108,7 +108,7 @@ describe("ani-lookup handler", () => {
     expect(result).toEqual({ outbound_ani: "", status: "fallback" });
   });
 
-  it("returns fallback status on API timeout (so the flow uses the default ANI)", async () => {
+  it("returns fallback status on API timeout (so the flow uses the queue's caller ID)", async () => {
     mockedClient.assignAni.mockRejectedValue(new ApiTimeoutError(3000, "/assignment"));
 
     const result = await handler(makeEvent({ prospect_phone: "5559876543" }));

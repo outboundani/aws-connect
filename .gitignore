@@ -56,3 +56,5 @@ $RECYCLE.BIN/
 #output files
 response.json
 out.txt
+### Cursor (local MCP config)
+/.cursor/*.json
