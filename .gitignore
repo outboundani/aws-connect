@@ -52,3 +52,7 @@ $RECYCLE.BIN/
 *.pem
 *.key
 .aws/
+
+#output files
+response.json
+out.txt
