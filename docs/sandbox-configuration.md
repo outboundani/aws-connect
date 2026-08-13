@@ -92,7 +92,7 @@ is built in TypeScript by
 |----------|------|------|
 | `dev-connect-poc-whisper-flow` | `OUTBOUND_WHISPER` | Invokes the ANI Lambda and sets outbound caller ID from the result. Linked as the queue's outbound caller flow by the `UpdateQueueOutboundCallerConfig` custom resource. |
 | `dev-connect-poc-campaign-flow` | `CAMPAIGN` | Runs after the customer answers a campaign dial. Currently a no-op that ends the flow. |
-| `dev-connect-poc-campaign` | `ConnectCampaignsV2` | Agentless telephony campaign, capacity 1, referencing the queue, the campaign flow and the source phone number. **Created only when a real source number is set.** |
+| `dev-connect-poc-campaign` | `ConnectCampaignsV2` | Agentless telephony campaign, capacity 1, referencing the queue, the campaign flow and the source phone number. Tagged `owner=<instance ARN>`, which is what allows the Connect admin website to read it. **Created only when a real source number is set.** |
 | `dev-connect-poc-contact-list` | S3 bucket | KMS-managed encryption, HTTPS enforced, versioned, all public access blocked. Destroyed with the stack in dev. Holds an illustrative `contacts/sample-contacts.csv`. |
 
 Two resources authorize the flow-to-Lambda call, and both are required: a

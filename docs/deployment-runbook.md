@@ -120,6 +120,17 @@ the full inventory and CLI syntax.
   campaign exists and OutboundIQ calls are rejected. The campaign stack's
   `SourcePhoneNumberStatus` output reports the same thing, as applied by the
   last deploy.
+- **Campaign visible in the UI**: open the campaign in the Connect admin website
+  (**Channels and communications** -> **Outbound campaigns**) and confirm its state
+  loads. An `Error fetching campaign state` / 403 on
+  `connect-campaigns:GetCampaignState` for
+  `AWSServiceRoleForAmazonConnect_*` means the campaign lost its `owner` tag (the
+  instance ARN), which is what scopes that role's campaign permissions. The
+  campaign still dials — only the console is blind. Re-deploy `infra-campaign`, or
+  tag it in place:
+  ```bash
+  aws connectcampaignsv2 tag-resource --arn <campaign-arn> --tags owner=<instance-arn>
+  ```
 - **ANI lookup**: place (or simulate) an outbound campaign call and confirm the
   whisper flow sets the ANI; check the `ani-lookup` logs and the
   `AniAssignedSuccess` metric.

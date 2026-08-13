@@ -76,6 +76,15 @@ describe("CampaignStack", () => {
     });
   });
 
+  it("tags the campaign with the instance ARN so the Connect UI can read it", () => {
+    // The Connect admin website reads campaign state through the instance's
+    // service-linked role, whose campaign permissions are scoped by this tag.
+    // Dropping it does not fail a deploy -- it 403s the UI.
+    template.hasResourceProperties("AWS::ConnectCampaignsV2::Campaign", {
+      Tags: Match.arrayWith([Match.objectLike({ Key: "owner" })]),
+    });
+  });
+
   it("grants Amazon Connect permission to invoke the ANI Lambda", () => {
     template.hasResourceProperties("AWS::Lambda::Permission", {
       Action: "lambda:InvokeFunction",
