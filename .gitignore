@@ -53,5 +53,8 @@ $RECYCLE.BIN/
 *.key
 .aws/
 
+#output files
+response.json
+out.txt
 ### Cursor (local MCP config)
 /.cursor/*.json
