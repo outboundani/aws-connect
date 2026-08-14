@@ -84,11 +84,16 @@ Three filters run before any mapping, all in `handler`:
    can be derived, so the record is skipped with
    `DispositionSkippedIncomplete`.
 
-After mapping, a fourth filter applies: `campaign_id`, `from_number` and
-`to_number` are required, and a record missing any of them is skipped with
-`DispositionSkippedIncomplete` rather than reported with empty strings. The
-reasoning is that a dial OutboundIQ cannot attribute is worse than no dial at
-all.
+After mapping, a fourth filter applies: `campaign_id`, `campaign_name`,
+`from_number` and `to_number` are required, and a record missing any of them is
+skipped with `DispositionSkippedIncomplete` rather than reported with empty
+strings. The reasoning is that a dial OutboundIQ cannot attribute is worse than
+no dial at all.
+
+`campaign_name` is a tripwire rather than a real filter: the derivation below
+cannot produce an empty name, so if it ever fires the derivation is broken. It
+is listed because an empty name is the one failure OutboundIQ does not report —
+the dial is accepted and silently never shown.
 
 ## Field mapping
 
@@ -101,8 +106,8 @@ contact tags. Tags are merged with the event's own tags winning.
 | Dial field | Source | Notes |
 |------------|--------|-------|
 | `campaign_id` | `tags.campaign_id`, else `<instance-id>-outbound` | Deliberately **not** Connect's campaign UUID — OutboundIQ knows this instance by the id `number-import` created and `ani-lookup` assigns against. Console test calls have no Connect campaign and still belong to it. |
-| `campaign_name` | `attributes.campaign_name`, else `tags.campaign_name` | Optional. |
-| `agent_name` | last segment of `detail.agentInfo.agentArn` | Empty for agentless dials. |
+| `campaign_name` | `attributes.campaign_name`, else `tags.campaign_name`, else `<instance alias> Outbound` | **Required in practice.** OutboundIQ matches a dial on the campaign *name*, not just `campaign_id`: a dial with an empty name is accepted by the API and then never appears in the dashboard. The derived value comes from the same helper `number-import` registers the campaign with, so the two cannot disagree. |
+| `agent_name` | `DescribeUser` `Username` for `detail.agentInfo.agentArn` | Empty for agentless dials, and the user id if the lookup fails. |
 | `from_number` | precedence below | Required. |
 | `disposition_name` | precedence below | Must exist in OutboundIQ or `POST /dials` rejects it. |
 | `to_number` | `DescribeContact` `CustomerEndpoint`, else `tags.to_number` | Required. |
@@ -111,13 +116,39 @@ contact tags. Tags are merged with the event's own tags winning.
 | `zip` | `attributes.prospect_zip`, else `tags.zip` | |
 | `sys_created_date_original` | date part of `initiationTimestamp`, falling back to `datetime` | `YYYY-MM-DD`. |
 | `total_dial_attempts` | `attributes.total_dial_attempts`, else tag | |
-| `skill_name` | last segment of `detail.queueInfo.queueArn` | |
+| `skill_name` | `DescribeQueue` `Name` for `detail.queueInfo.queueArn` | The queue id if the lookup fails. |
 | `lead_source` | `attributes.lead_source`, else tag | |
 | `dial_id` | `detail.contactId` | |
 
 Fields resolve through `firstNonEmpty`, which skips empty strings as well as
 absent values — contact tags and attributes can legitimately hold an empty
 string, which `??` alone would accept and so defeat the fallback.
+
+### Resolved names
+
+Three of the reported fields are labels behind a Connect id, resolved by
+`resolveNames` in the handler and cached per id in
+[connectContact.ts](../workflow-outbound-campaign/src/common/connectContact.ts):
+
+| Field | Call | Fallback |
+|-------|------|----------|
+| `campaign_name` | `DescribeInstance` (alias) | The instance id, matching `number-import` |
+| `skill_name` | `DescribeQueue` | The queue id |
+| `agent_name` | `DescribeUser` | The user id |
+
+All three are stable labels, so they are resolved once per id and reused for the
+life of the execution environment. The per-dial Connect call count is therefore
+unchanged: still the two enrichment reads, plus a handful of lookups per cold
+start.
+
+The alias behaves differently from the other two on failure, and the difference
+is the point. OutboundIQ matches on the campaign name, so a name derived from
+anything else produces an accepted-but-invisible dial; a `DescribeInstance`
+failure therefore emits `ContactLookupFailed` and rethrows into the EventBridge
+retry, exactly as an enrichment failure does. Nothing matches on `skill_name` or
+`agent_name`, so those lookups log a warning and fall back to the id, and the
+fallback is cached so a persistent failure such as a missing IAM grant costs one
+call per execution environment rather than one per dial.
 
 ### `from_number` precedence
 
@@ -208,7 +239,7 @@ All handlers emit structured JSON logs and EMF metrics in the
 
 | Handler | Metrics |
 |---------|---------|
-| `post-call` | `DispositionEnqueued`, `DispositionEnqueueFailed`, `DispositionSkippedIncomplete`, `FromNumberFallback`, `ContactLookupFailed` |
+| `post-call` | `DispositionEnqueued`, `DispositionEnqueueFailed`, `DispositionSkippedIncomplete`, `FromNumberFallback`, `ContactLookupFailed` (enrichment or the instance-alias lookup) |
 | `reporting` | `ItemsProcessed`, `ItemsFailed`, `AuthFailure`, `ApiError`, `MalformedResponse` |
 
 Alarmed, all notifying the `lambda-alarms` SNS topic: Lambda error count per

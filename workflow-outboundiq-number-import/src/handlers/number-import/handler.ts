@@ -10,7 +10,12 @@ import {
   upsertDisposition,
   type UpsertOutcome,
 } from "../../common/outboundiqClient";
-import { inboundCampaignId, outboundCampaignId } from "../../common/campaignIds";
+import {
+  inboundCampaignId,
+  inboundCampaignName,
+  outboundCampaignId,
+  outboundCampaignName,
+} from "../../common/campaignIds";
 import { SYSTEM_DISPOSITIONS } from "../../common/dispositions";
 import { AuthenticationError } from "../../common/errors";
 import { Logger } from "../../common/logger";
@@ -183,12 +188,12 @@ export async function handler(event: NumberImportEvent = {}): Promise<NumberImpo
     const alias = await resolveInstanceAlias(instanceId, log);
     const inboundCampaign: CampaignRequest = {
       id: inboundGroupId,
-      name: `${alias} Inbound`,
+      name: inboundCampaignName(alias),
       type: "Inbound",
     };
     const outboundCampaign: CampaignRequest = {
       id: outboundGroupId,
-      name: `${alias} Outbound`,
+      name: outboundCampaignName(alias),
       type: "Outbound",
       inbound_pool_id: inboundGroupId,
     };

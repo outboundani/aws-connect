@@ -3,6 +3,9 @@ import { SQSClient, SendMessageCommand } from "@aws-sdk/client-sqs";
 import {
   ConnectClient,
   DescribeContactCommand,
+  DescribeInstanceCommand,
+  DescribeQueueCommand,
+  DescribeUserCommand,
   GetContactAttributesCommand,
   type Contact,
 } from "@aws-sdk/client-connect";
@@ -14,13 +17,21 @@ import {
   resolveFromNumber,
   type ContactEvent,
   type ConnectContactEventDetail,
+  type DialNames,
 } from "../src/handlers/post-call/handler";
-import type { ContactDetails } from "../src/common/connectContact";
+import { resetNameCache, type ContactDetails } from "../src/common/connectContact";
 
 const sqsMock = mockClient(SQSClient);
 const connectMock = mockClient(ConnectClient);
 
 const INSTANCE_ARN = "arn:aws:connect:us-east-1:111111111111:instance/abc";
+const INSTANCE_ALIAS = "acme-dev";
+// What number-import registered the campaign as, and so what OutboundIQ matches
+// a dial on. Spelled out rather than derived so the test fails if the suffix
+// changes on only one side.
+const CAMPAIGN_NAME = "acme-dev Outbound";
+const QUEUE_ARN = "arn:aws:connect:us-east-1:111:instance/abc/queue/q-1";
+const AGENT_ARN = "arn:aws:connect:us-east-1:111:instance/abc/agent/a-1";
 
 function makeEvent(detail: Partial<ConnectContactEventDetail>): ContactEvent {
   return {
@@ -43,6 +54,11 @@ function makeEvent(detail: Partial<ConnectContactEventDetail>): ContactEvent {
 
 function makeDetails(details: Partial<ContactDetails> = {}): ContactDetails {
   return { tags: {}, attributes: {}, ...details };
+}
+
+/** Labels as `resolveNames` would hand them to the mapper. */
+function makeNames(names: Partial<DialNames> = {}): DialNames {
+  return { instanceAlias: INSTANCE_ALIAS, queueName: "", agentName: "", ...names };
 }
 
 /** Stubs the two Connect reads the handler performs during enrichment. */
@@ -101,7 +117,13 @@ const CAMPAIGN_CONTACT: Contact = {
 beforeEach(() => {
   sqsMock.reset();
   connectMock.reset();
+  // Resolved names are cached for the lifetime of the execution environment,
+  // which in Jest is the whole file, so a stale entry would mask the lookups.
+  resetNameCache();
   sqsMock.on(SendMessageCommand).resolves({ MessageId: "m-1" });
+  connectMock.on(DescribeInstanceCommand).resolves({ Instance: { InstanceAlias: INSTANCE_ALIAS } });
+  connectMock.on(DescribeQueueCommand).resolves({ Queue: { Name: "Sales" } });
+  connectMock.on(DescribeUserCommand).resolves({ User: { Username: "jdoe" } });
   stubContact(CAMPAIGN_CONTACT, { outbound_ani: "+15615551234" });
   process.env.POST_CALL_QUEUE_URL = "https://sqs.us-east-1.amazonaws.com/111111111111/post-call";
 });
@@ -232,18 +254,20 @@ describe("mapEventToDial", () => {
         disconnectReason: "CUSTOMER_DISCONNECT",
         initiationTimestamp: "2026-04-10T14:30:00Z",
         disconnectTimestamp: "2026-04-10T14:32:15Z",
-        queueInfo: { queueArn: "arn:aws:connect:us-east-1:111:instance/abc/queue/q-1" },
-        agentInfo: { agentArn: "arn:aws:connect:us-east-1:111:instance/abc/agent/a-1" },
+        queueInfo: { queueArn: QUEUE_ARN },
+        agentInfo: { agentArn: AGENT_ARN },
       },
       makeDetails({
         customerNumber: "+15619876543",
         systemNumber: "+15615550000",
         attributes: { outbound_ani: "+15615551234", prospect_zip: "90210" },
       }),
+      makeNames({ queueName: "Sales", agentName: "jdoe" }),
     );
 
     expect(dial).toMatchObject({
       campaign_id: "abc-outbound",
+      campaign_name: CAMPAIGN_NAME,
       from_number: "+15615551234",
       to_number: "+15619876543",
       call_direction: "Outbound",
@@ -251,16 +275,37 @@ describe("mapEventToDial", () => {
       datetime: "2026-04-10T14:32:15Z",
       sys_created_date_original: "2026-04-10",
       zip: "90210",
-      skill_name: "q-1",
-      agent_name: "a-1",
+      skill_name: "Sales",
+      agent_name: "jdoe",
       dial_id: "contact-123",
     });
+  });
+
+  // The bug this guards: OutboundIQ accepts a dial whose campaign_name matches
+  // no campaign and then never shows it in the dashboard.
+  it("never emits an empty campaign_name, even with no attributes or tags", () => {
+    const dial = mapEventToDial(
+      { eventType: "DISCONNECTED", contactId: "c-1", instanceArn: INSTANCE_ARN },
+      makeDetails(),
+      makeNames(),
+    );
+    expect(dial.campaign_name).toBe(CAMPAIGN_NAME);
+  });
+
+  it("prefers a campaign_name attribute over the derived name", () => {
+    const dial = mapEventToDial(
+      { eventType: "DISCONNECTED", contactId: "c-1", instanceArn: INSTANCE_ARN },
+      makeDetails({ attributes: { campaign_name: "Spring Push" } }),
+      makeNames(),
+    );
+    expect(dial.campaign_name).toBe("Spring Push");
   });
 
   it("derives campaign_id from the instance even when Connect reports no campaign", () => {
     const dial = mapEventToDial(
       { eventType: "DISCONNECTED", contactId: "c-1", instanceArn: INSTANCE_ARN },
       makeDetails(),
+      makeNames(),
     );
     expect(dial.campaign_id).toBe("abc-outbound");
   });
@@ -272,6 +317,7 @@ describe("mapEventToDial", () => {
         systemNumber: "+15615550000",
         attributes: { outbound_ani: "+15615551234" },
       }),
+      makeNames(),
     );
     expect(dial.from_number).toBe("+15615551234");
   });
@@ -280,6 +326,7 @@ describe("mapEventToDial", () => {
     const dial = mapEventToDial(
       { eventType: "DISCONNECTED", contactId: "c-1", instanceArn: INSTANCE_ARN },
       makeDetails({ systemNumber: "+15615550000", attributes: { outbound_ani: "  " } }),
+      makeNames(),
     );
     expect(dial.from_number).toBe("+15615550000");
   });
@@ -288,12 +335,17 @@ describe("mapEventToDial", () => {
     const dial = mapEventToDial(
       { eventType: "DISCONNECTED", contactId: "c-1", instanceArn: INSTANCE_ARN },
       makeDetails({ systemNumber: "+15615550000" }),
+      makeNames(),
     );
     expect(dial.from_number).toBe("+15615550000");
   });
 
   it("defaults missing fields", () => {
-    const dial = mapEventToDial({ eventType: "DISCONNECTED", contactId: "c-1" }, makeDetails());
+    const dial = mapEventToDial(
+      { eventType: "DISCONNECTED", contactId: "c-1" },
+      makeDetails(),
+      makeNames(),
+    );
     expect(dial.disposition_name).toBe("COMPLETED");
     expect(dial.call_direction).toBe("Outbound");
     expect(dial.from_number).toBe("");
@@ -311,9 +363,90 @@ describe("post-call handler", () => {
     expect(body).toMatchObject({
       dial_id: "contact-123",
       campaign_id: "abc-outbound",
+      campaign_name: CAMPAIGN_NAME,
       from_number: "+15615551234",
       to_number: "+15619876543",
     });
+  });
+
+  it("reports queue and agent names rather than the ids in their ARNs", async () => {
+    await handler(
+      makeEvent({
+        initiationMethod: "OUTBOUND",
+        queueInfo: { queueArn: QUEUE_ARN },
+        agentInfo: { agentArn: AGENT_ARN },
+      }),
+    );
+
+    const body = JSON.parse(
+      sqsMock.commandCalls(SendMessageCommand)[0].args[0].input.MessageBody as string,
+    ) as { skill_name: string; agent_name: string };
+    expect(body).toMatchObject({ skill_name: "Sales", agent_name: "jdoe" });
+  });
+
+  // Agentless campaign dials carry no agentInfo, so there is nothing to resolve
+  // and the lookup must not be attempted.
+  it("leaves agent_name empty and skips the user lookup for an agentless dial", async () => {
+    await handler(makeEvent({ initiationMethod: "OUTBOUND" }));
+
+    const body = JSON.parse(
+      sqsMock.commandCalls(SendMessageCommand)[0].args[0].input.MessageBody as string,
+    ) as { agent_name: string };
+    expect(body.agent_name).toBe("");
+    expect(connectMock.commandCalls(DescribeUserCommand)).toHaveLength(0);
+  });
+
+  it("falls back to the instance id when the instance has no alias", async () => {
+    connectMock.on(DescribeInstanceCommand).resolves({ Instance: {} });
+
+    await handler(makeEvent({ initiationMethod: "OUTBOUND" }));
+
+    const body = JSON.parse(
+      sqsMock.commandCalls(SendMessageCommand)[0].args[0].input.MessageBody as string,
+    ) as { campaign_name: string };
+    expect(body.campaign_name).toBe("abc Outbound");
+  });
+
+  // A wrong campaign name is indistinguishable from a lost dial once OutboundIQ
+  // has accepted it, so this failure has to reach the EventBridge retry.
+  it("rethrows when the instance alias cannot be resolved", async () => {
+    connectMock.on(DescribeInstanceCommand).rejects(new Error("ThrottlingException"));
+
+    await expect(handler(makeEvent({ initiationMethod: "OUTBOUND" }))).rejects.toThrow(
+      "ThrottlingException",
+    );
+    expect(sqsMock.commandCalls(SendMessageCommand)).toHaveLength(0);
+  });
+
+  // Nothing matches on skill_name, so a denied lookup is cosmetic and must not
+  // cost the dial.
+  it("still reports the dial with the queue id when the queue cannot be described", async () => {
+    connectMock.on(DescribeQueueCommand).rejects(new Error("AccessDeniedException"));
+
+    await handler(makeEvent({ initiationMethod: "OUTBOUND", queueInfo: { queueArn: QUEUE_ARN } }));
+
+    const body = JSON.parse(
+      sqsMock.commandCalls(SendMessageCommand)[0].args[0].input.MessageBody as string,
+    ) as { skill_name: string };
+    expect(body.skill_name).toBe("q-1");
+  });
+
+  it("resolves each name once and reuses it across dials", async () => {
+    await handler(makeEvent({ initiationMethod: "OUTBOUND", queueInfo: { queueArn: QUEUE_ARN } }));
+    await handler(makeEvent({ initiationMethod: "OUTBOUND", queueInfo: { queueArn: QUEUE_ARN } }));
+
+    expect(connectMock.commandCalls(DescribeInstanceCommand)).toHaveLength(1);
+    expect(connectMock.commandCalls(DescribeQueueCommand)).toHaveLength(1);
+  });
+
+  // A denied lookup would otherwise cost a rejected API call on every dial.
+  it("caches the fallback so a failing queue lookup is not retried per dial", async () => {
+    connectMock.on(DescribeQueueCommand).rejects(new Error("AccessDeniedException"));
+
+    await handler(makeEvent({ initiationMethod: "OUTBOUND", queueInfo: { queueArn: QUEUE_ARN } }));
+    await handler(makeEvent({ initiationMethod: "OUTBOUND", queueInfo: { queueArn: QUEUE_ARN } }));
+
+    expect(connectMock.commandCalls(DescribeQueueCommand)).toHaveLength(1);
   });
 
   it("enqueues a Dials record for an agent-initiated console test call", async () => {
