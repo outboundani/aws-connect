@@ -188,6 +188,13 @@ export class CampaignStack extends Stack {
     const campaign = new campaigns.CfnCampaign(this, "Campaign", {
       name: resourceName(config, "campaign"),
       connectInstanceId: instanceId,
+      // Required, not decoration: the outbound-campaigns permissions AWS adds to
+      // the instance's AWSServiceRoleForAmazonConnect service-linked role are
+      // scoped by an `owner` tag holding the instance ARN, and the Connect admin
+      // website calls the campaign APIs through that role. Without the tag every
+      // per-campaign call from the UI fails, starting with a 403 on
+      // connect-campaigns:GetCampaignState when the campaign is opened.
+      tags: [{ key: "owner", value: instanceArn }],
       channelSubtypeConfig: {
         telephony: {
           capacity: 1,
