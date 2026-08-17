@@ -5,11 +5,14 @@ import {
   createCampaign,
   updateCampaign,
   upsertCampaign,
+  createDisposition,
+  updateDisposition,
+  upsertDisposition,
 } from "../src/common/outboundiqClient";
 import { ApiRequestError, ApiTimeoutError, AuthenticationError } from "../src/common/errors";
 import * as config from "../src/common/config";
 import * as secrets from "../src/common/secrets";
-import type { CampaignRequest, CreateAniRequest } from "../src/common/types";
+import type { CampaignRequest, CreateAniRequest, DispositionRequest } from "../src/common/types";
 
 jest.mock("../src/common/config");
 jest.mock("../src/common/secrets");
@@ -27,6 +30,14 @@ const campaign: CampaignRequest = {
   id: "inst-1-inbound",
   name: "Acme Inbound",
   type: "Inbound",
+};
+
+const disposition: DispositionRequest = {
+  id: "connect-customer-disconnect",
+  name: "CUSTOMER_DISCONNECT",
+  type: "System",
+  contact: true,
+  success: false,
 };
 
 function response(status = 200): Response {
@@ -176,6 +187,69 @@ describe("upsertCampaign", () => {
     global.fetch = fetchMock as unknown as typeof fetch;
 
     await expect(upsertCampaign(campaign)).rejects.toBeInstanceOf(ApiRequestError);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("createDisposition", () => {
+  it("POSTs the disposition payload to /custom/dispos", async () => {
+    const fetchMock = jest.fn().mockResolvedValue(response(200));
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    await createDisposition(disposition);
+
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("https://api.outboundiq.cloud/custom/dispos");
+    expect((init as RequestInit).method).toBe("POST");
+    const body = JSON.parse((init as RequestInit).body as string);
+    expect(body).toEqual({
+      id: "connect-customer-disconnect",
+      name: "CUSTOMER_DISCONNECT",
+      type: "System",
+      contact: true,
+      success: false,
+    });
+    const headers = (init as RequestInit).headers as Record<string, string>;
+    expect(headers.Authorization).toBe("Bearer test-key");
+  });
+});
+
+describe("updateDisposition", () => {
+  it("PUTs the disposition payload to /custom/dispos", async () => {
+    const fetchMock = jest.fn().mockResolvedValue(response(200));
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    await updateDisposition(disposition);
+
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("https://api.outboundiq.cloud/custom/dispos");
+    expect((init as RequestInit).method).toBe("PUT");
+  });
+});
+
+describe("upsertDisposition", () => {
+  it("returns 'created' when the POST succeeds", async () => {
+    global.fetch = jest.fn().mockResolvedValue(response(200)) as unknown as typeof fetch;
+    await expect(upsertDisposition(disposition)).resolves.toBe("created");
+  });
+
+  it("falls back to PUT and returns 'updated' on a 4xx conflict", async () => {
+    const fetchMock = jest
+      .fn()
+      .mockResolvedValueOnce(response(409))
+      .mockResolvedValueOnce(response(200));
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    await expect(upsertDisposition(disposition)).resolves.toBe("updated");
+    expect((fetchMock.mock.calls[0][1] as RequestInit).method).toBe("POST");
+    expect((fetchMock.mock.calls[1][1] as RequestInit).method).toBe("PUT");
+  });
+
+  it("does not retry and rethrows on a 5xx server error", async () => {
+    const fetchMock = jest.fn().mockResolvedValue(response(500));
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    await expect(upsertDisposition(disposition)).rejects.toBeInstanceOf(ApiRequestError);
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

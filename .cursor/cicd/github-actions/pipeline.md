@@ -65,7 +65,7 @@ outputs:
 runs:
   using: composite
   steps:
-    - uses: dorny/paths-filter@v3
+    - uses: dorny/paths-filter@v4
       id: filter
       with:
         list-files: json
@@ -129,7 +129,7 @@ Store these as environment-level secrets or variables:
 
 ```yaml
 - name: Configure AWS credentials
-  uses: aws-actions/configure-aws-credentials@v4
+  uses: aws-actions/configure-aws-credentials@v6
   with:
     role-to-assume: ${{ vars.AWS_ROLE_ARN }}
     aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
@@ -159,7 +159,7 @@ jobs:
       components: ${{ steps.changes.outputs.components }}
       matrix: ${{ steps.changes.outputs.matrix }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/detect-changes
         id: changes
 
@@ -172,8 +172,8 @@ jobs:
       contains(needs.detect.outputs.components, 'agent-')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - run: pip install flake8
@@ -196,10 +196,10 @@ jobs:
       contains(needs.detect.outputs.components, 'vue-')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 24
       - run: |
           COMPONENTS='${{ needs.detect.outputs.components }}'
           for comp in $(echo "$COMPONENTS" | jq -r '.[]'); do
@@ -221,8 +221,8 @@ jobs:
     if: contains(needs.detect.outputs.components, 'infra-')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: hashicorp/setup-terraform@v3
+      - uses: actions/checkout@v7
+      - uses: hashicorp/setup-terraform@v4
         with:
           terraform_version: "1.7.0"
       - run: |
@@ -250,8 +250,8 @@ jobs:
       contains(needs.detect.outputs.components, 'agent-')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - run: pip install pytest pytest-cov boto3 moto
@@ -277,10 +277,10 @@ jobs:
       contains(needs.detect.outputs.components, 'vue-')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 24
       - run: |
           COMPONENTS='${{ needs.detect.outputs.components }}'
           for comp in $(echo "$COMPONENTS" | jq -r '.[]'); do
@@ -323,7 +323,7 @@ jobs:
     outputs:
       components: ${{ steps.result.outputs.components }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 2
 
@@ -360,16 +360,16 @@ jobs:
         component: ${{ fromJson(needs.detect.outputs.components) }}
     steps:
       - if: startsWith(matrix.component, 'infra-')
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - if: startsWith(matrix.component, 'infra-')
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
 
       - if: startsWith(matrix.component, 'infra-')
-        uses: hashicorp/setup-terraform@v3
+        uses: hashicorp/setup-terraform@v4
         with:
           terraform_version: "1.7.0"
 
@@ -406,14 +406,14 @@ jobs:
           startsWith(matrix.component, 'wss-') ||
           startsWith(matrix.component, 'workflow-') ||
           startsWith(matrix.component, 'agent-')
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - if: >-
           startsWith(matrix.component, 'rest-') ||
           startsWith(matrix.component, 'wss-') ||
           startsWith(matrix.component, 'workflow-') ||
           startsWith(matrix.component, 'agent-')
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -422,7 +422,7 @@ jobs:
           startsWith(matrix.component, 'wss-') ||
           startsWith(matrix.component, 'workflow-') ||
           startsWith(matrix.component, 'agent-')
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
@@ -479,21 +479,21 @@ jobs:
         component: ${{ fromJson(needs.detect.outputs.components) }}
     steps:
       - if: startsWith(matrix.component, 'react-') || startsWith(matrix.component, 'vue-')
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - if: startsWith(matrix.component, 'react-') || startsWith(matrix.component, 'vue-')
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 24
 
       - if: startsWith(matrix.component, 'react-') || startsWith(matrix.component, 'vue-')
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
 
       - if: startsWith(matrix.component, 'react-') || startsWith(matrix.component, 'vue-')
-        uses: hashicorp/setup-terraform@v3
+        uses: hashicorp/setup-terraform@v4
         with:
           terraform_version: "1.7.0"
 
@@ -682,13 +682,13 @@ Follows the monorepo component structure and `rules/base/multi-environment-deplo
 ## Caching
 
 ```yaml
-- uses: actions/setup-node@v4
+- uses: actions/setup-node@v7
   with:
-    node-version: 20
+    node-version: 24
     cache: npm
     cache-dependency-path: ${{ matrix.component }}/package-lock.json
 
-- uses: actions/setup-python@v5
+- uses: actions/setup-python@v7
   with:
     python-version: "3.12"
     cache: pip
@@ -765,7 +765,8 @@ Merge to prod
 - Set `concurrency` groups to prevent parallel deploys
 - Use `dorny/paths-filter` or similar for change detection
 - Pull runtime config (bucket names, API URLs) from SSM at deploy time
-- Pin action versions to full SHAs or major versions (`@v4`)
+- Pin action versions to full SHAs or exact patch tags (`@v7.0.1`)
+- Use action majors that run on Node 24 -- Node 20 actions are deprecated and now forced onto Node 24 by the runner
 - Add `workflow_dispatch` to every deploy workflow for manual re-runs
 - Use `::group::` / `::endgroup::` in logs for readability
 

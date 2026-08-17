@@ -61,9 +61,10 @@ export class CampaignStack extends Stack {
       this,
       ssmParamPath(config, "lambda/ani-lookup-arn"),
     );
+    const sourcePhoneNumberParam = ssmParamPath(config, "connect/source-phone-number");
     const sourcePhoneNumber = ssm.StringParameter.valueForStringParameter(
       this,
-      ssmParamPath(config, "connect/source-phone-number"),
+      sourcePhoneNumberParam,
     );
     // The outbound phone number is a manual console step and may still be the
     // "TBD" placeholder. Rather than publishing that into the campaign resource,
@@ -98,15 +99,15 @@ export class CampaignStack extends Stack {
       destinationKeyPrefix: "contacts/",
     });
 
-    // --- Whisper flow (ANI lookup + set caller id + greet + disconnect) ---
+    // --- Whisper flow (ANI lookup + set caller id) ---
     const whisperFlow = new connect.CfnContactFlow(this, "WhisperFlow", {
       instanceArn,
       name: resourceName(config, "whisper-flow"),
       type: "OUTBOUND_WHISPER",
-      description: "Sets outbound ANI from OutboundIQ, greets, and disconnects.",
-      // Two pre-rendered variants; CloudFormation picks one at deploy time. The
-      // placeholder variant has no fallback caller-ID action at all, so a
-      // non-E.164 value can never reach a published flow.
+      description: "Sets the outbound caller ID to the ANI OutboundIQ assigns.",
+      // There is no explicit fallback action: when the lookup returns an empty
+      // outbound_ani, Connect places the call with the queue's configured
+      // outbound caller ID, so a bad value can never reach the customer.
       content: buildWhisperFlowContent({ aniLookupArn }),
     });
 
@@ -152,7 +153,7 @@ export class CampaignStack extends Stack {
       }),
     }).node.addDependency(whisperFlow);
 
-    // --- Campaign flow (hands off to the whisper flow) ---
+    // --- Campaign flow (runs once the customer answers) ---
     const campaignFlow = new connect.CfnContactFlow(this, "CampaignFlow", {
       instanceArn,
       name: resourceName(config, "campaign-flow"),
@@ -216,7 +217,7 @@ export class CampaignStack extends Stack {
       description: "Whether the campaign was created (requires a claimed phone number in SSM).",
       value: Fn.conditionIf(
         sourcePhoneNumberUnset.logicalId,
-        "pending - set /dev-connect-poc/connect/source-phone-number and re-run Deploy (dev) to create the campaign",
+        `pending - set ${sourcePhoneNumberParam} and re-run Deploy (dev) to create the campaign`,
         sourcePhoneNumber,
       ).toString(),
     });

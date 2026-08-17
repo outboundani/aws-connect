@@ -8,7 +8,7 @@ CDK app that provisions the Amazon Connect instance for the OutboundIQ POC.
 - **Outbound-campaigns onboarding** — an `AwsCustomResource` calling `connectcampaignsv2:StartInstanceOnboardingJob`, the equivalent of the console's enable toggle. [`infra-campaign`](../infra-campaign/) cannot create its contact flows or campaign without it, so it is automated rather than left to an operator. The call is idempotent, and the job also creates the `AWSServiceRoleForConnectCampaigns` service-linked role. Its IAM policy mirrors the onboarding policy AWS documents; a missing action shows up as an asynchronous `IAM_ACCESS_DENIED`, so keep the two in step.
 - **Stack output `CampaignsOnboardingStatus`** — the onboarding status as of the last deploy (`IN_PROGRESS`, `SUCCEEDED`, or `FAILED`).
 - SSM identifiers for downstream stacks: `/dev/connect-poc/connect/instance-arn`, `/connect/instance-id`.
-- Manual-config placeholder SSM params (seeded `TBD`): `/connect/source-phone-number` and `/connect/default-ani`.
+- Manual-config placeholder SSM param (seeded `TBD`): `/connect/source-phone-number`, read by [`infra-campaign`](../infra-campaign/).
 
 ## Manual steps (whenever ready — deploys stay green without them)
 
@@ -16,17 +16,12 @@ CDK app that provisions the Amazon Connect instance for the OutboundIQ POC.
    ```bash
    aws ssm put-parameter --overwrite --name /dev/connect-poc/connect/source-phone-number --type String --value "+1XXXXXXXXXX"
    ```
-2. **Set the default fallback ANI** (used by the whisper flow when the OutboundIQ lookup fails):
-   ```bash
-   aws ssm put-parameter --overwrite --name /dev/connect-poc/connect/default-ani --type String --value "+1XXXXXXXXXX"
-   ```
 
-Until both are real E.164 values, [`infra-campaign`](../infra-campaign/) deploys with no
-campaign source number and no fallback caller-ID action in the whisper flow, so calls use
-the queue's outbound caller ID. Once set, re-run the **Deploy (dev)** workflow to apply
-them.
+Until it is a real E.164 value, [`infra-campaign`](../infra-campaign/) deploys without the
+campaign resource, so no campaign dialing happens. Once set, re-run the **Deploy (dev)**
+workflow to apply it.
 
-> Re-deploying this stack resets the two placeholders to `TBD`, so re-apply them afterwards.
+> Re-deploying this stack resets the placeholder to `TBD`, so re-apply `source-phone-number` afterwards.
 
 Onboarding is asynchronous, and `StartInstanceOnboardingJob` returns HTTP 200 with the
 outcome in the body — so a failed onboarding leaves this stack green. Check the

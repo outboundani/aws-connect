@@ -16,6 +16,36 @@
 > OutboundIQ documentation is available at https://docs.outboundiq.cloud/reference/assignment
 > Experimental Amazon Connect CDK Constructs available at https://github.com/aws-samples/sample-cdk-constructs-for-amazon-connect
 
+### Where the implementation diverged from the brief
+
+The brief above is the original ask, kept for reference. Two things turned out
+differently once built, both documented in
+[Integration Findings](docs/integration-findings.md):
+
+- **The campaign flow does not say hello.** It is a no-op that ends immediately,
+  because anything it did would happen after the customer answered.
+- **Per-contact ANI works only on agent-initiated calls.** Agentless campaign
+  dials take their caller ID from the campaign's fixed
+  `ConnectSourcePhoneNumber`, set at campaign-creation time, so no flow or Lambda
+  can vary it per prospect. [Orchestrated
+  Dialing](docs/orchestrated-dialing.md) designs the way around this; it is not
+  built.
+
+## Documentation
+
+| Document | What it covers |
+|----------|----------------|
+| [Sandbox Configuration](docs/sandbox-configuration.md) | What is deployed: instance settings, admin objects, flows, Lambdas, access model |
+| [Deployment Runbook](docs/deployment-runbook.md) | How to stand the environment up, configure it, and recover |
+| [Operators Manual](docs/operators-manual.md) | Every SSM parameter: who writes it, who reads it, how it is set |
+| [Integration Findings](docs/integration-findings.md) | Whether the whisper flow + Lambda pattern works, and the alternatives assessed |
+| [Orchestrated Dialing](docs/orchestrated-dialing.md) | Design (not built) for per-contact ANI on agentless dials via `StartOutboundVoiceContact` |
+| [Post-Call Architecture](docs/post-call-architecture.md) | Disposition reporting: event source rationale, field mapping, retries, scaling |
+| [Phone Number Import Mapping](docs/phone-import-mapping.md) | Field-level mapping from Connect phone inventory to OutboundIQ |
+| [Integration Test Plan](docs/integration-test-plan.md) | Call matrix, error scenarios, latency method, pass/fail criteria |
+| [Production Roadmap](docs/production-roadmap.md) | What production would require, and the follow-on Marketplace sequencing |
+| [Handoff Package](docs/handoff.md) | Deliverable index, access inventory, open items |
+
 ## Components (monorepo)
 
 Each `infra-*` folder is a self-contained, independently deployable CDK app.
@@ -28,7 +58,7 @@ Each `infra-*` folder is a self-contained, independently deployable CDK app.
 | [`infra-lambdas`](infra-lambdas/) | IaC for the Typescript Lambdas: SQS + DLQ, secrets, EventBridge, alarms (packages both runtime components) |
 | [`infra-campaign`](infra-campaign/) | Contact flows, contact-list bucket, outbound campaign |
 | [`workflow-outbound-campaign`](workflow-outbound-campaign/) | Typescript Lambda runtime code: ANI lookup / post-call / reporting handlers + shared `common/` |
-| [`workflow-outboundiq-number-import`](workflow-outboundiq-number-import/) | Typescript Lambda runtime code: manual-invoke number import (Connect claimed numbers -> OutboundIQ campaigns + ANIs) |
+| [`workflow-outboundiq-number-import`](workflow-outboundiq-number-import/) | Typescript Lambda runtime code: manual-invoke number import (Connect claimed numbers -> OutboundIQ campaigns + dispositions + ANIs) |
 
 ## Stack / SSM dependency graph
 
@@ -71,13 +101,13 @@ and stops the chain if one fails.
   environments.
 
 Deploys are designed to stay green with no manual AWS configuration in place: the
-instance is onboarded to outbound campaigns automatically, and each manual call setting
-is gated on its own condition, so any combination of set and unset values deploys.
-While `connect/source-phone-number` is `TBD` the campaign omits its source number;
-while `connect/default-ani` is `TBD` the whisper flow omits its fallback caller-ID
-action. A malformed `ALARM_SNS_EMAIL` is likewise dropped with a warning rather than
-failing the stack. Missing configuration surfaces at call time, not deploy time.
-See the [deployment runbook](docs/deployment-runbook.md).
+instance is onboarded to outbound campaigns automatically, and the manual call setting
+is gated on a condition, so both the set and unset cases deploy. While
+`connect/source-phone-number` is `TBD` the campaign resource is skipped. A malformed
+`ALARM_SNS_EMAIL` is likewise dropped with a warning rather than failing the stack.
+Missing configuration surfaces at call time, not deploy time.
+See the [deployment runbook](docs/deployment-runbook.md) and the
+[phone number import mapping](docs/phone-import-mapping.md).
 
 ## Runtime configuration (no redeploy)
 
@@ -122,8 +152,16 @@ These require the AWS console / CLI and are POC-scoped to `dev`:
    workflow.
 2. **Populate the API key**: `aws secretsmanager put-secret-value --secret-id dev-connect-poc-outboundiq-api-key --secret-string '<key>'`.
 3. **Claim a phone number** in the Connect console and set `/dev/connect-poc/connect/source-phone-number`.
-4. **Set the default fallback ANI**: `/dev/connect-poc/connect/default-ani`.
-5. **Onboard the instance to outbound campaigns** (Connect console) before deploying `infra-campaign`.
-6. **Load contacts** into the campaign (console/API); the S3 sample list is illustrative.
+4. **Load contacts** into the campaign (console/API); the S3 sample list is illustrative.
+5. **Invoke the `number-import` Lambda** (`{}`, or `{ "dryRun": true }` to preview first).
+   It registers the OutboundIQ campaigns, dispositions, and ANIs. Deploying alone
+   registers nothing, and OutboundIQ rejects a dial whose disposition does not already
+   exist, so this gates dial reporting as well as ANI assignment. Re-run after claiming
+   or releasing numbers.
+
+Onboarding the instance to outbound campaigns is **not** a manual step: `infra-connect`
+does it via a custom resource. Check the `CampaignsOnboardingStatus` stack output, and
+follow the recovery steps in the [deployment runbook](docs/deployment-runbook.md) if it
+reports `FAILED`.
 
 See each component's README for details.

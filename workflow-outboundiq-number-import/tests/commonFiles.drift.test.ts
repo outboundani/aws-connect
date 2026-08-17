@@ -5,7 +5,7 @@ import { join } from "path";
 // self-contained workflow component so both bundles are dependency-free. These
 // guards fail if any copy drifts. This test lives in both components because CI
 // only runs a component's job when that component changes.
-const SHARED_FILES = ["config.ts", "secrets.ts", "errors.ts", "logger.ts"];
+const SHARED_FILES = ["config.ts", "secrets.ts", "errors.ts", "logger.ts", "dispositions.ts"];
 
 const OWN_COMMON = join(__dirname, "..", "src", "common");
 const SIBLING_COMMON = join(__dirname, "..", "..", "workflow-outbound-campaign", "src", "common");

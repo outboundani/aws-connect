@@ -46,12 +46,10 @@ make that true:
   configuration: without it neither contact flow nor the campaign can be created.
   It is asynchronous and nothing waits for it; the two stacks deploying in between
   supply the wait. See the onboarding limitations in section 7.
-- `infra-campaign` gates each manual call setting on its own condition, so all four
-  combinations deploy. While `connect/source-phone-number` is `TBD` the campaign is
-  created with no source phone number (valid, because the queue supplies the caller
-  ID). Independently, while `connect/default-ani` is `TBD` the whisper flow is
-  published without its fallback caller-ID action, so a placeholder can never reach
-  a published flow — and setting only one of the two still applies that one.
+- `infra-campaign` gates the manual call setting on a condition, so both the set and
+  unset cases deploy. While `connect/source-phone-number` is `TBD` the campaign
+  resource is skipped entirely, and a placeholder can never reach a published flow.
+  The flows, bucket, and Lambda wiring deploy either way.
 
 The consequence is that an unconfigured deployment fails at **call time**, not at
 deploy time: calls use the queue's outbound caller ID, and the Lambdas reject the
@@ -70,12 +68,10 @@ the full inventory and CLI syntax.
    ```
    Takes effect within the cache TTL (~5m); no redeploy.
 2. **Claim a phone number** in the Connect console, then set
-   `connect/source-phone-number` and `connect/default-ani` (both E.164). They are
-   independent — setting one without the other is fine and still applies the one you
-   set. Both are read at deploy time, so afterwards run the **Deploy (dev)** workflow
-   via `workflow_dispatch` to apply them — it deploys all four stacks and needs no
-   code change. Confirm via the `SourcePhoneNumberStatus` and `DefaultAniStatus`
-   outputs on the campaign stack.
+   `connect/source-phone-number` (E.164). It is read at deploy time, so afterwards
+   run the **Deploy (dev)** workflow via `workflow_dispatch` to apply it — it deploys
+   all four stacks and needs no code change. Confirm via the
+   `SourcePhoneNumberStatus` output on the campaign stack.
 3. **Alarm subscription**: set the `ALARM_SNS_EMAIL` repository variable and the
    next deploy creates the subscription. Confirm it from the email AWS sends. A value
    that is not a single valid address is ignored with a synth warning rather than
@@ -101,8 +97,17 @@ the full inventory and CLI syntax.
    - `{ "dryRun": true }` — fetch/map only, no OutboundIQ writes.
    - `{}` — import all claimed numbers for `CONNECT_INSTANCE_ID`.
    The invocation **fails** (Lambda `Errors` alarm fires) on missing instance
-   id, campaign-ensure failure, list failure, or any per-number error; the full
-   summary is logged first. A clean run returns the summary object.
+   id, campaign-ensure failure, list failure, or any per-item error; the full
+   summary is logged first. A clean run returns the summary object. See
+   [Phone Number Import Mapping](phone-import-mapping.md) for what is read from
+   Connect, what is sent to OutboundIQ, and which numbers are skipped.
+
+   > This step also registers the dispositions that `POST /dials` requires, so it
+   > gates dial reporting as well as ANI assignment — the post-call verification
+   > in step 5 is not meaningful until it has run clean. Deploying alone registers
+   > nothing. On a clean run `dispositionsCreated + dispositionsUpdated` equals the
+   > full registry size; anything less means dials resolving to the missing names
+   > will be rejected, so re-run until the summary is clean.
 
 ## 5. Smoke test / post-deploy verification
 
@@ -111,10 +116,10 @@ the full inventory and CLI syntax.
   `SUCCEEDED`. Verify this first; the campaign stack depends on it.
 - **SSM**: `aws ssm get-parameters-by-path --path /dev/connect-poc --recursive
   --query "Parameters[].{Name:Name,Value:Value}" --output table` — confirm no
-  `TBD`/`CHANGE_ME` remain. Until they are set the deploy is still green but calls
-  use the queue's caller ID and OutboundIQ calls are rejected. The campaign stack's
-  `SourcePhoneNumberStatus` and `DefaultAniStatus` outputs report the same thing per
-  setting, as applied by the last deploy.
+  `TBD`/`CHANGE_ME` remain. Until they are set the deploy is still green but no
+  campaign exists and OutboundIQ calls are rejected. The campaign stack's
+  `SourcePhoneNumberStatus` output reports the same thing, as applied by the
+  last deploy.
 - **ANI lookup**: place (or simulate) an outbound campaign call and confirm the
   whisper flow sets the ANI; check the `ani-lookup` logs and the
   `AniAssignedSuccess` metric.
@@ -125,11 +130,29 @@ the full inventory and CLI syntax.
   call is a valid end-to-end check: expect `DispositionEnqueued` then
   `ItemsProcessed`. Inbound and transferred contacts hit the same EventBridge
   rule and are dropped at debug level by design.
-- **Dial attribution**: if `FromNumberFallback` fired, the reported
-  `from_number` is not the ANI OutboundIQ assigned, so treat it as approximate.
-  Either the `ani-lookup` attribute write failed (check `AttributeWriteFailed`,
-  which alarms) or the contact never ran the whisper flow. The whisper flow runs
-  before the call is placed, so an unanswered dial still records its ANI.
+
+  `/dials` answers `{"message": "dial queued"}`, so `ItemsProcessed` only proves
+  OutboundIQ accepted the request, not that it kept the record. Confirm the dial
+  actually appears in OutboundIQ — a disposition that was never registered
+  (step 4) is the likeliest reason for a dial that reports clean and never lands.
+- **Dial attribution**: if `FromNumberFallback` fired, the reported `from_number` did
+  not come from the ANI OutboundIQ assigned. The log line names the cause itself —
+  read `from_number_source`, `assigned_ani` and `ani_status` on it rather than
+  cross-referencing the `ani-lookup` logs. The four causes are:
+  1. **The dial came from the agentless campaign.** Its caller ID is fixed at
+     campaign-creation time and no flow can change it, so `system-endpoint` is the
+     correct `from_number` and this is expected, not a fault.
+  2. **The contact never ran the whisper flow**, which is the case for any agent
+     whose routing profile points at a queue other than the one `infra-campaign`
+     attaches the flow to. Both `assigned_ani` and `ani_status` read `absent`.
+  3. **OutboundIQ returned no ANI.** `ani-lookup` only records the attribute on
+     success, so nothing is written and the call uses the queue's caller ID.
+  4. **The attribute write failed or timed out** — check `AttributeWriteFailed`,
+     which alarms. For agent-initiated calls the whisper flow runs before the call is
+     placed, so an unanswered dial still records its ANI.
+
+  A `could not read contact attributes` warning from `post-call` means the read
+  failed rather than the ANI being missing; the two are otherwise indistinguishable.
   `DispositionSkippedIncomplete` means a dial was dropped because no number or
   campaign could be resolved at all. See the
   [workflow README](../workflow-outbound-campaign/README.md#dial-attribution).
