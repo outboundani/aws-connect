@@ -25,6 +25,9 @@ jobs:
       - uses: dorny/paths-filter@v4.0.3
         id: filter
         with:
+          # v4 defaults to GitHub API for PR file detection; passing an empty
+          # token forces git-diff mode which avoids pull-requests API permission.
+          token: ''
           # Each key is a component. infra-lambdas also rebuilds when the bundled
           # workflow handler code changes.
           filters: |
