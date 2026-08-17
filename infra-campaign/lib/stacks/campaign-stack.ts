@@ -195,6 +195,9 @@ export class CampaignStack extends Stack {
           defaultOutboundConfig: {
             connectContactFlowId: idFromArn(campaignFlow.attrContactFlowArn, "/contact-flow/"),
             connectSourcePhoneNumber: sourcePhoneNumber,
+            answerMachineDetectionConfig: {
+              enableAnswerMachineDetection: false,
+            },
           },
         },
       },
