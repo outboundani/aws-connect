@@ -36,7 +36,7 @@
 #      check the state with:
 #
 #        aws connectcampaignsv2 get-campaign-state \
-#          --id a047b2e9-7706-46ba-9409-c62ada16eaa2 \
+#          --id bff5f61b-9bbc-43bc-bb42-2e99fa74cfe3 \
 #          --profile outboundiq --region us-east-1
 #
 # USAGE
@@ -73,7 +73,7 @@
 set -euo pipefail
 
 # ── Configuration ─────────────────────────────────────────────────────────────
-CAMPAIGN_ID="a047b2e9-7706-46ba-9409-c62ada16eaa2"
+CAMPAIGN_ID="bff5f61b-9bbc-43bc-bb42-2e99fa74cfe3"
 REGION="us-east-1"
 PROFILE="${AWS_PROFILE:-outboundiq}"
 EXPIRY_MINUTES=14
