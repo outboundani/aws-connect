@@ -82,8 +82,9 @@ Changes from the POC, and why:
   would have to be provided by the orchestrator instead. Answering-machine
   detection is the exception and carries over on the API request. Designed in
   [Orchestrated Dialing](orchestrated-dialing.md).
-- **The inventory import becomes scheduled and reconciling** rather than
-  manual-invoke only, so released numbers do not linger in OutboundIQ.
+- **The inventory import becomes reconciling.** It is already scheduled in the
+  POC (nightly), but it only ever creates and updates, so released numbers still
+  linger in OutboundIQ and UI edits are overwritten each night.
 - **Everything is parameterised per customer** — API endpoint, API key, Connect
   instance — so one artifact serves every deployment.
 - **The reporting path stays as designed**, with a reconciliation backstop added
@@ -140,7 +141,7 @@ Findings](integration-findings.md#startoutboundvoicecontact-the-recommended-path
 | P2.2 | Add explicit per-error branches in the flow if the customer requires them visible in the designer | P2.1 | |
 | P2.3 | Extend E.164 parsing beyond `+1` and `+44` to the regions OutboundIQ sells into | — | |
 | P2.4 | Add reconciliation and delete to the inventory import | — | |
-| P2.5 | Put the inventory import on a schedule, with a manual-invoke path retained | P2.4 | |
+| P2.5 | Put the inventory import on a schedule, with a manual-invoke path retained — **the schedule is delivered in the POC** (nightly, 02:00 `America/New_York`, manual invoke retained); what remains is reviewing the window and frequency per customer | — | |
 | P2.6 | Tighten upsert conflict detection to specific status codes, confirmed against the live API | — | |
 | P2.7 | Register agent dispositions and wire the explicit `disposition` attribute | — | |
 | P2.8 | Reduce reporting batch exposure — smaller batches, concurrent posts, or a bulk endpoint | — | |

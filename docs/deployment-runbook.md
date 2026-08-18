@@ -92,13 +92,19 @@ the full inventory and CLI syntax.
 
 1. **Load contacts** into the campaign (console/API); the S3 sample list is
    illustrative only.
-2. **Import numbers into OutboundIQ**: invoke the `number-import` Lambda (manual
-   trigger). Start with a dry run to preview, then run for real:
-   - `{ "dryRun": true }` — fetch/map only, no OutboundIQ writes.
-   - `{}` — import all claimed numbers for `CONNECT_INSTANCE_ID`.
+2. **Import numbers into OutboundIQ**: the `number-import` Lambda runs itself
+   nightly at 02:00 `America/New_York`, so no action is required to keep
+   OutboundIQ current. Two reasons to invoke it by hand:
+   - `{ "dryRun": true }` — pre-flight check. Fetches and maps numbers and logs
+     what would be written, with no OutboundIQ writes. Do this once after the
+     API key is set, rather than discovering a misconfiguration at 2 AM.
+   - `{}` — import immediately, when numbers are needed before the next nightly
+     run. Imports all claimed numbers for `CONNECT_INSTANCE_ID`.
    The invocation **fails** (Lambda `Errors` alarm fires) on missing instance
    id, campaign-ensure failure, list failure, or any per-item error; the full
-   summary is logged first. A clean run returns the summary object. See
+   summary is logged first. A clean run returns the summary object. This applies
+   equally to the nightly run: while the API key is still `CHANGE_ME` it fails
+   and alarms every night, which is expected rather than a regression. See
    [Phone Number Import Mapping](phone-import-mapping.md) for what is read from
    Connect, what is sent to OutboundIQ, and which numbers are skipped.
 
@@ -108,6 +114,12 @@ the full inventory and CLI syntax.
    > nothing. On a clean run `dispositionsCreated + dispositionsUpdated` equals the
    > full registry size; anything less means dials resolving to the missing names
    > will be rejected, so re-run until the summary is clean.
+
+3. **Verify the first nightly run** (after the next 02:00 Eastern): confirm a
+   `number-import complete` entry in
+   `/aws/lambda/dev-connect-poc-workflow-number-import` with `errors: 0`. This is
+   the one check that proves the schedule itself works; everything above can pass
+   on a hand-invoked run while the schedule is misconfigured.
 
 ## 5. Smoke test / post-deploy verification
 

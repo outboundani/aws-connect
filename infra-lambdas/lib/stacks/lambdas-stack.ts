@@ -1,12 +1,22 @@
 import * as path from "path";
 import { Construct } from "constructs";
-import { Annotations, CfnOutput, Duration, SecretValue, Stack, StackProps } from "aws-cdk-lib";
+import {
+  Annotations,
+  CfnOutput,
+  Duration,
+  SecretValue,
+  Stack,
+  StackProps,
+  TimeZone,
+} from "aws-cdk-lib";
 import * as cloudwatch from "aws-cdk-lib/aws-cloudwatch";
 import * as cwActions from "aws-cdk-lib/aws-cloudwatch-actions";
 import * as events from "aws-cdk-lib/aws-events";
 import * as targets from "aws-cdk-lib/aws-events-targets";
 import * as iam from "aws-cdk-lib/aws-iam";
 import { SqsEventSource } from "aws-cdk-lib/aws-lambda-event-sources";
+import * as scheduler from "aws-cdk-lib/aws-scheduler";
+import * as schedulerTargets from "aws-cdk-lib/aws-scheduler-targets";
 import * as secretsmanager from "aws-cdk-lib/aws-secretsmanager";
 import * as sns from "aws-cdk-lib/aws-sns";
 import * as sqs from "aws-cdk-lib/aws-sqs";
@@ -222,7 +232,8 @@ export class LambdasStack extends Stack {
       new SqsEventSource(postCall.queue, { batchSize: 10, reportBatchItemFailures: true }),
     );
 
-    // --- Number-import Lambda (manual invoke; Connect ListPhoneNumbersV2 -> OutboundIQ ANIs) ---
+    // --- Number-import Lambda (nightly schedule + manual invoke; Connect
+    //     ListPhoneNumbersV2 -> OutboundIQ ANIs) ---
     const numberImport = new CampaignLambda(this, "NumberImport", {
       config,
       componentName: NUMBER_IMPORT_COMPONENT,
@@ -230,7 +241,13 @@ export class LambdasStack extends Stack {
       entry: path.join(NUMBER_IMPORT_HANDLER_ROOT, "number-import", "handler.ts"),
       projectRoot: NUMBER_IMPORT_ROOT,
       depsLockFilePath: NUMBER_IMPORT_LOCKFILE,
-      timeout: Duration.seconds(120),
+      // Every OutboundIQ call the handler makes is awaited in sequence, and a
+      // re-import pays a POST-then-PUT pair for each record that already exists:
+      // ~30 dispositions and a campaign per instance before it even reaches the
+      // ANIs. Nobody is watching a 2 AM run, so this is set to the Lambda maximum
+      // rather than a tight bound — billing follows time actually used, so an
+      // unused ceiling is free, while a timeout costs a whole night's import.
+      timeout: Duration.seconds(900),
       environment: {
         SSM_PARAM_PREFIX: prefix,
         OUTBOUNDIQ_API_KEY_SECRET_ID: apiKeySecret.secretArn,
@@ -249,6 +266,28 @@ export class LambdasStack extends Stack {
         resources: [this.formatArn({ service: "connect", resource: "*" })],
       }),
     );
+
+    // EventBridge Scheduler rather than the events.Rule cron used above: only
+    // Scheduler takes a time zone, and a UTC rule would drift an hour off 2 AM
+    // Eastern twice a year, walking the import into business hours. Retries are
+    // safe because every write is an upsert. No DLQ: the payload is a two-field
+    // constant, so a dead-lettered copy tells an operator nothing they cannot
+    // read off the schedule itself, and failures already surface through the
+    // number-import errors alarm below.
+    new scheduler.Schedule(this, "NumberImportNightly", {
+      scheduleName: resourceName(config, "number-import-nightly"),
+      description: "Nightly re-import of claimed Connect phone numbers into OutboundIQ.",
+      schedule: scheduler.ScheduleExpression.cron({
+        minute: "0",
+        hour: "2",
+        timeZone: TimeZone.AMERICA_NEW_YORK,
+      }),
+      target: new schedulerTargets.LambdaInvoke(numberImport.function, {
+        input: scheduler.ScheduleTargetInput.fromObject({ dryRun: false }),
+        retryAttempts: 2,
+        maxEventAge: Duration.hours(1),
+      }),
+    });
 
     // --- SSM outputs for downstream stacks ---
     new ssm.StringParameter(this, "AniLookupArnParam", {
@@ -398,7 +437,11 @@ export class LambdasStack extends Stack {
     for (const metricName of ["AuthFailure", "MalformedResponse"]) {
       emfAlarm(METRIC_NAMESPACE, COMPONENT, "reporting", metricName);
     }
-    // number-import (manual batch; OutboundIQ/NumberImport namespace): auth failures.
+    // number-import (nightly batch; OutboundIQ/NumberImport namespace): auth
+    // failures. Expect this to fire every night in an environment where the API
+    // key secret is still the CHANGE_ME placeholder — the schedule runs whether
+    // or not anyone has populated it, so a nightly AuthFailure here means "no key
+    // yet", not a regression.
     emfAlarm(
       NUMBER_IMPORT_METRIC_NAMESPACE,
       NUMBER_IMPORT_COMPONENT,

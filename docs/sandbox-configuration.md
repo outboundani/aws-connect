@@ -116,9 +116,10 @@ Node.js 24, 256 MB, X-Ray active, bundled from the sibling workflow components.
 | `dev-connect-poc-workflow-ani-lookup` | 8s | Connect whisper flow (synchronous) |
 | `dev-connect-poc-workflow-post-call` | 30s | EventBridge `DISCONNECTED` contact events |
 | `dev-connect-poc-workflow-reporting` | 30s | Post-call SQS queue (batch 10) |
-| `dev-connect-poc-workflow-number-import` | 120s | Manual invoke only |
+| `dev-connect-poc-workflow-number-import` | 900s | Nightly at 02:00 `America/New_York` (EventBridge Scheduler), plus manual invoke |
 
-Supporting resources: the post-call SQS queue and its dead-letter queue, a
+Supporting resources: the nightly `dev-connect-poc-number-import-nightly`
+schedule, the post-call SQS queue and its dead-letter queue, a
 dead-letter queue for failed contact-event delivery, the OutboundIQ API key
 secret, the API base URL parameter, an SNS alarm topic and the CloudWatch alarms.
 See [Post-Call Architecture](post-call-architecture.md) for how these fit
@@ -155,8 +156,9 @@ Runbook](deployment-runbook.md):
    `connect/source-phone-number` and re-run the deploy so the campaign is
    created.
 
-Then invoke `number-import` to register campaigns, dispositions and ANIs in
-OutboundIQ, and load contacts into the campaign. Mind the redeploy caveat in the
+`number-import` then registers campaigns, dispositions and ANIs in OutboundIQ on
+its nightly schedule; invoke it by hand only to avoid waiting for the next run.
+Load contacts into the campaign. Mind the redeploy caveat in the
 [Operators Manual](operators-manual.md): redeploying `infra-connect` resets the
 phone number parameter to `TBD`.
 

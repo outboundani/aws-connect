@@ -167,7 +167,10 @@ same way operationally (manual placeholder replaced after deploy):
 - Secret name: `dev-connect-poc-outboundiq-api-key` (created by `infra-lambdas`).
 - Seed value: `CHANGE_ME` — the runtime code rejects this placeholder, so it
   must be replaced with the real key before any Lambda that calls OutboundIQ
-  will succeed.
+  will succeed. `number-import` runs nightly at 02:00 `America/New_York`
+  regardless, so an environment left on the placeholder raises that Lambda's
+  errors and `AuthFailure` alarms every night until the key is set. That is the
+  expected symptom of an unpopulated secret, not a fault in the import.
 - Consumed by: `ani-lookup`, `reporting` (campaign) and `number-import` via the
   `OUTBOUNDIQ_API_KEY_SECRET_ID` environment variable. The key may be stored as
   a raw string or as `{ "apiKey": "..." }`.

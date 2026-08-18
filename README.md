@@ -58,7 +58,7 @@ Each `infra-*` folder is a self-contained, independently deployable CDK app.
 | [`infra-lambdas`](infra-lambdas/) | IaC for the Typescript Lambdas: SQS + DLQ, secrets, EventBridge, alarms (packages both runtime components) |
 | [`infra-campaign`](infra-campaign/) | Contact flows, contact-list bucket, outbound campaign |
 | [`workflow-outbound-campaign`](workflow-outbound-campaign/) | Typescript Lambda runtime code: ANI lookup / post-call / reporting handlers + shared `common/` |
-| [`workflow-outboundiq-number-import`](workflow-outboundiq-number-import/) | Typescript Lambda runtime code: manual-invoke number import (Connect claimed numbers -> OutboundIQ campaigns + dispositions + ANIs) |
+| [`workflow-outboundiq-number-import`](workflow-outboundiq-number-import/) | Typescript Lambda runtime code: nightly number import (Connect claimed numbers -> OutboundIQ campaigns + dispositions + ANIs) |
 
 ## Stack / SSM dependency graph
 
@@ -153,11 +153,12 @@ These require the AWS console / CLI and are POC-scoped to `dev`:
 2. **Populate the API key**: `aws secretsmanager put-secret-value --secret-id dev-connect-poc-outboundiq-api-key --secret-string '<key>'`.
 3. **Claim a phone number** in the Connect console and set `/dev/connect-poc/connect/source-phone-number`.
 4. **Load contacts** into the campaign (console/API); the S3 sample list is illustrative.
-5. **Invoke the `number-import` Lambda** (`{}`, or `{ "dryRun": true }` to preview first).
-   It registers the OutboundIQ campaigns, dispositions, and ANIs. Deploying alone
+5. **Optionally invoke the `number-import` Lambda** (`{}`, or `{ "dryRun": true }` to
+   preview first). It registers the OutboundIQ campaigns, dispositions, and ANIs, and
+   runs itself nightly at 02:00 Eastern, so claiming or releasing numbers needs no
+   manual re-run — invoke it only to avoid waiting for the next run. Deploying alone
    registers nothing, and OutboundIQ rejects a dial whose disposition does not already
-   exist, so this gates dial reporting as well as ANI assignment. Re-run after claiming
-   or releasing numbers.
+   exist, so this gates dial reporting as well as ANI assignment.
 
 Onboarding the instance to outbound campaigns is **not** a manual step: `infra-connect`
 does it via a custom resource. Check the `CampaignsOnboardingStatus` stack output, and

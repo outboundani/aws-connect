@@ -17,12 +17,15 @@ reporting as well as for ANI assignment.
 ## Flow overview
 
 The import is a single Lambda that runs everything sequentially in one
-invocation. There is **no** Step Functions state machine and **no** schedule or
-event trigger: an operator invokes it from the AWS console or CLI.
+invocation. There is **no** Step Functions state machine. An EventBridge
+Scheduler schedule invokes it nightly at 02:00 `America/New_York` with
+`{ "dryRun": false }`; an operator can also invoke it from the AWS console or CLI
+at any time. It does not react to Connect phone-number lifecycle events, so a
+number claimed or released during the day is picked up on the next nightly run.
 
 ```mermaid
 flowchart TD
-  invoke["Manual invoke (console / CLI)"] --> resolve{"Instance id available?"}
+  invoke["Nightly schedule, or manual invoke (console / CLI)"] --> resolve{"Instance id available?"}
   resolve -->|no| fail1["Throw: MissingInstanceId"]
   resolve -->|yes| describe["Connect DescribeInstance (alias)"]
   describe --> campaigns["Upsert inbound then outbound campaign"]
@@ -312,10 +315,13 @@ The mapping is deliberately minimal for the POC. These are the accepted gaps:
    number the instance no longer owns. Closing this would mean diffing the
    listed numbers against the campaign's existing ANIs and removing the
    difference.
-4. **The import is manual-invoke only.** OutboundIQ drifts from Connect from the
-   moment a number is claimed or released until an operator re-runs the Lambda.
-   Closing this would mean an EventBridge schedule, or reacting to Connect phone
-   number lifecycle events.
+4. **Drift persists until the next nightly run.** The schedule bounds it at
+   roughly 24 hours rather than "until an operator remembers", but OutboundIQ is
+   still stale between a number being claimed or released and 02:00 Eastern.
+   Closing this would mean reacting to Connect phone number lifecycle events
+   instead of polling on a timer. The nightly cadence also makes gap 3 above
+   continuous: anything edited in the OutboundIQ UI that the import writes is
+   overwritten the following night.
 5. **Campaign names track the instance alias.** Renaming the Connect instance
    alias renames both campaigns on the next run, since `name` is derived rather
    than stored. The `id` is stable, so this is cosmetic, but it makes the

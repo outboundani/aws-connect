@@ -53,6 +53,30 @@ describe("LambdasStack", () => {
     });
   });
 
+  // The handler upserts sequentially and pays two round trips per existing
+  // record, so the timeout is the Lambda maximum rather than a tight bound.
+  it("gives the number-import Lambda the full 15 minutes to finish a re-import", () => {
+    template.hasResourceProperties("AWS::Lambda::Function", {
+      FunctionName: "dev-connect-poc-workflow-number-import",
+      Timeout: 900,
+    });
+  });
+
+  // EventBridge Scheduler, not an events.Rule: a UTC cron would drift an hour off
+  // 2 AM Eastern twice a year. dryRun is explicit so the payload cannot be read
+  // as "whatever the handler defaults to".
+  it("runs the number-import Lambda nightly at 2 AM Eastern with retries", () => {
+    template.hasResourceProperties("AWS::Scheduler::Schedule", {
+      Name: "dev-connect-poc-number-import-nightly",
+      ScheduleExpression: "cron(0 2 * * ? *)",
+      ScheduleExpressionTimezone: "America/New_York",
+      Target: Match.objectLike({
+        Input: '{"dryRun":false}',
+        RetryPolicy: { MaximumEventAgeInSeconds: 3600, MaximumRetryAttempts: 2 },
+      }),
+    });
+  });
+
   it("grants the number-import Lambda permission to list phone numbers and describe the instance", () => {
     template.hasResourceProperties("AWS::IAM::Policy", {
       PolicyDocument: {

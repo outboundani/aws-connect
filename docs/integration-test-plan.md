@@ -19,6 +19,8 @@ Before any test is meaningful:
    `infra-campaign` has been redeployed so the campaign exists.
 3. `number-import` has run successfully, so campaigns, dispositions and ANIs
    exist in OutboundIQ. Dial reporting fails without the disposition registry.
+   It runs nightly at 02:00 Eastern; invoke it by hand rather than waiting, and
+   note it must run *after* the API key in item 1 is in place.
 4. At least two ANIs are available in the OutboundIQ outbound campaign, so
    per-contact selection can be distinguished from a static number.
 5. A test destination you control, and — for the voicemail case — one that

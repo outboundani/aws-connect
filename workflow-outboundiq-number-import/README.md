@@ -8,7 +8,15 @@ The Lambda resolves the Connect instance, ensures the OutboundIQ campaigns and d
 
 | Handler | Trigger | Purpose |
 |---------|---------|---------|
-| `src/handlers/number-import` | Manual invoke (AWS console / CLI) | Resolves the instance alias, upserts the OutboundIQ campaigns and the disposition registry, lists claimed Connect phone numbers (paginated), and upserts each as an ANI via `POST`/`PUT /custom/anis`. Returns a summary `{ fetched, created, updated, skipped, errors, campaignsEnsured, dispositionsCreated, dispositionsUpdated, dryRun }`. |
+| `src/handlers/number-import` | Nightly at 2 AM US Eastern (EventBridge Scheduler, `{ "dryRun": false }`), plus manual invoke (AWS console / CLI) | Resolves the instance alias, upserts the OutboundIQ campaigns and the disposition registry, lists claimed Connect phone numbers (paginated), and upserts each as an ANI via `POST`/`PUT /custom/anis`. Returns a summary `{ fetched, created, updated, skipped, errors, campaignsEnsured, dispositionsCreated, dispositionsUpdated, dryRun }`. |
+
+The schedule is defined in [`infra-lambdas`](../infra-lambdas/) and uses a time zone (`America/New_York`), so the run stays at 2 AM local across daylight-saving changes.
+
+## Known limitation: no removal
+
+The import only ever creates or updates. A number released in Connect stays in OutboundIQ as an ANI, and the run does not report the drift. The OutboundIQ Custom API has no endpoint to enumerate a campaign's ANIs (only `GET /custom/anis?number=X` for one number at a time) and this component keeps no record of what it previously imported, so there is nothing to diff against the current Connect list. Removals have to be done by hand until the API can list ANIs for a campaign.
+
+Because the run is nightly, this also means edits made in the OutboundIQ UI to an imported campaign, disposition, or ANI are overwritten the next night: Connect is the source of truth for every field the import writes.
 
 ## Field mapping
 
@@ -48,7 +56,9 @@ Set by `infra-lambdas` on the function:
    - `{ "instanceId": "<connect-instance-id>" }` — override the target instance.
 4. Click **Test**. On a fully successful run the response is the summary object; per-number progress and any errors are in the function's CloudWatch logs, and metrics are published to the `OutboundIQ/NumberImport` namespace.
 
-Before the first real (non-dry-run) run, make sure the `dev-connect-poc-outboundiq-api-key` secret is populated; otherwise auth fails.
+Manual invocation is for previewing a run (`dryRun`), importing numbers ahead of the next nightly run, or targeting a different instance — the nightly schedule covers the routine case.
+
+The `dev-connect-poc-outboundiq-api-key` secret must be populated before any real (non-dry-run) run, including the nightly one: until it is, the handler rejects the `CHANGE_ME` placeholder and the nightly run fails every night, firing the `AuthFailure` and `Errors` alarms each time. That is expected in a freshly deployed environment, not a regression.
 
 The invocation **fails** (throws, so the Lambda `Errors` alarm fires) when no instance id is available, when ensuring the OutboundIQ campaigns fails, when listing Connect numbers fails, or when any per-disposition or per-number upsert errors. The full summary is logged before the error is raised, so a partial run's counts are still visible in CloudWatch logs. A clean run (including `dryRun`) returns the summary object normally.
 
