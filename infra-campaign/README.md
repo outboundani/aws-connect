@@ -6,6 +6,7 @@ CDK app for the outbound campaign. Depends on [`infra-connect`](../infra-connect
 
 - **Contact-list S3 bucket** (`dev-connect-poc-contact-list`) — SSE-KMS, HTTPS-only, versioned, block-public-access; `DESTROY` in dev — plus a sample `contacts/sample-contacts.csv` (illustrative; contacts are loaded manually for the POC).
 - **Whisper flow** (`OUTBOUND_WHISPER`) — invokes the OutboundIQ ANI-lookup Lambda and sets the outbound caller ID to the returned ANI. There is no explicit fallback action: an empty `outbound_ani` makes Connect place the call with the queue's configured outbound caller ID. It is linked as the queue's outbound caller flow, so it runs for **agent-initiated calls only** (see [dial attribution](#dial-attribution-and-the-agentless-campaign)).
+- **Queue outbound caller config** — the whisper flow link plus the queue's outbound caller ID number, taken from `connect/source-phone-number`. See [queue outbound caller config](#queue-outbound-caller-config) for why this lives here and not on the queue resource.
 - **Campaign flow** (`CAMPAIGN`) — runs once the customer answers a campaign dial. It is currently a no-op that ends the flow; the whisper flow ARN is passed in but not yet wired to a `TransferToFlow`.
 - **Agentless campaign** (`AWS::ConnectCampaignsV2::Campaign`) — telephony, `OutboundMode: Agentless`, referencing the instance, campaign flow, source phone number, and queue. It carries an `owner` tag holding the instance ARN, which AWS requires for a campaign to be viewable or editable in the Connect admin website: the website reads campaign state through the instance's `AWSServiceRoleForAmazonConnect` service-linked role, and that role's campaign permissions are scoped by the tag. Removing it deploys fine and then 403s the UI on `connect-campaigns:GetCampaignState`.
 - **Stack output `SourcePhoneNumberStatus`** — whether this deploy applied the claimed number or omitted it.
@@ -15,6 +16,27 @@ CDK app for the outbound campaign. Depends on [`infra-connect`](../infra-connect
 ## Reads from SSM
 
 `connect/instance-arn`, `connect/instance-id`, `connect/queue-arn`, `connect/source-phone-number`, `lambda/ani-lookup-arn`.
+
+## Queue outbound caller config
+
+Two things are written onto `dev-connect-poc-queue` from this stack rather than from [`infra-connect-admin`](../infra-connect-admin/): the outbound caller flow, because the whisper flow does not exist when the queue is first created, and the outbound caller ID number, which is the fallback Connect presents whenever the whisper flow returns an empty `outbound_ani`.
+
+`AWS::Connect::Queue` does have an `OutboundCallerConfig` property, so the number could be declared on the queue instead. It deliberately is not. CloudFormation does not manage that property today, which is what lets this stack own it without drift; declaring it would make CloudFormation a competing owner, and an `infra-connect-admin` deploy could then clear the whisper flow link written here out of band.
+
+`UpdateQueueOutboundCallerConfig` takes `OutboundCallerConfig` as a whole and AWS does not document whether omitted members are merged or replaced, so every call sends every field it manages and exactly one call runs per deploy, selected by the `SourcePhoneNumberSet` / `SourcePhoneNumberUnset` conditions:
+
+| Condition | Resource | Sends |
+|-----------|----------|-------|
+| Number is `TBD` | `LinkWhisperFlowToQueue` | `OutboundFlowId` only |
+| Number is set | `LinkQueueOutboundCaller` | `OutboundFlowId` + `OutboundCallerIdNumberId` |
+
+`OutboundCallerIdNumberId` needs a phone-number id or ARN, but the SSM parameter holds E.164 and reaches the template as an `AWS::SSM::Parameter::Value<String>` parameter that CloudFormation resolves at deploy time, so it cannot be converted at synth. A `LookupSourcePhoneNumber` custom resource calls `ListPhoneNumbersV2` with the number as `PhoneNumberPrefix` and hands the resulting `PhoneNumberArn` to the update call. Three consequences worth knowing:
+
+- The number must be claimed **on this instance in the deploy region**, or the lookup returns nothing and the deploy fails. The campaign resource rejects the same value, so this is not a new failure mode, but it surfaces first and as a custom-resource error.
+- `PhoneNumberPrefix` is validated against `\+?[0-9]{1,11}`. A `+1` number fits exactly; a longer subscriber number (for example `+44`) is rejected.
+- `OutboundCallerIdName` is left unmanaged, so the number is what the customer sees. A name set by hand in the console may not survive a deploy.
+
+Reverting the parameter to `TBD` swaps back to the flow-only resource. Whether that clears the caller ID number or leaves it stale depends on the same undocumented merge-versus-replace behaviour and has not been verified; the whisper flow link is sent on both paths either way.
 
 ## Dial attribution and the agentless campaign
 

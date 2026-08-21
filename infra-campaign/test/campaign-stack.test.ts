@@ -67,6 +67,64 @@ describe("CampaignStack", () => {
     });
   });
 
+  describe("queue outbound caller config", () => {
+    /** The single custom resource of a type, with its Create call as a string. */
+    function callFor(resourceType: string): { condition?: string; create: string } {
+      const resources = template.findResources(resourceType);
+      const entries = Object.values(resources);
+      expect(entries).toHaveLength(1);
+      const resource = entries[0] as { Condition?: string; Properties: { Create: unknown } };
+      return { condition: resource.Condition, create: JSON.stringify(resource.Properties.Create) };
+    }
+
+    it("resolves the claimed number's ARN from the E.164 SSM parameter", () => {
+      // OutboundCallerIdNumberId needs an id or ARN, and the parameter holds
+      // E.164 in an AWS::SSM::Parameter::Value<String> parameter CloudFormation
+      // resolves at deploy time, so the conversion cannot happen at synth.
+      const lookup = callFor("Custom::ConnectLookupPhoneNumber");
+      expect(lookup.condition).toBe("SourcePhoneNumberSet");
+      expect(lookup.create).toContain("listPhoneNumbersV2");
+      expect(lookup.create).toContain("PhoneNumberPrefix");
+      expect(lookup.create).toContain("ListPhoneNumbersSummaryList.0.PhoneNumberArn");
+      expect(lookup.create).toContain("connectsourcephonenumber");
+    });
+
+    it("sets the flow and the caller ID number in one call once a number is set", () => {
+      // Both fields go in the same call because AWS does not document whether
+      // omitted OutboundCallerConfig members are merged or replaced.
+      const link = callFor("Custom::ConnectLinkQueueOutboundCaller");
+      expect(link.condition).toBe("SourcePhoneNumberSet");
+      expect(link.create).toContain("updateQueueOutboundCallerConfig");
+      expect(link.create).toContain("OutboundFlowId");
+      expect(link.create).toContain("OutboundCallerIdNumberId");
+      expect(link.create).toContain("ListPhoneNumbersSummaryList.0.PhoneNumberArn");
+    });
+
+    it("still links the whisper flow while the number is TBD", () => {
+      const link = callFor("Custom::ConnectLinkWhisperFlow");
+      expect(link.condition).toBe("SourcePhoneNumberUnset");
+      expect(link.create).toContain("OutboundFlowId");
+      expect(link.create).not.toContain("OutboundCallerIdNumberId");
+    });
+
+    it("leaves the caller ID name unmanaged on both paths", () => {
+      expect(callFor("Custom::ConnectLinkQueueOutboundCaller").create).not.toContain(
+        "OutboundCallerIdName",
+      );
+      expect(callFor("Custom::ConnectLinkWhisperFlow").create).not.toContain(
+        "OutboundCallerIdName",
+      );
+    });
+
+    it("grants the lookup its own Connect permission", () => {
+      template.hasResourceProperties("AWS::IAM::Policy", {
+        PolicyDocument: Match.objectLike({
+          Statement: Match.arrayWith([Match.objectLike({ Action: "connect:ListPhoneNumbersV2" })]),
+        }),
+      });
+    });
+  });
+
   it("creates an agentless connectcampaignsv2 campaign", () => {
     template.hasResourceProperties("AWS::ConnectCampaignsV2::Campaign", {
       Name: "dev-connect-poc-campaign",

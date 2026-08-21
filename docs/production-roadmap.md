@@ -241,8 +241,9 @@ merge and should be kept.
 **Security.** No role carries `AdministratorAccess` and contact-scoped Connect
 permissions are already narrowed to `instance/<id>/contact/*`, which is a good
 baseline. Before production: narrow the remaining wildcards (the campaigns
-onboarding custom resource, the `updateQueueOutboundCallerConfig` custom
-resource, and `ListPhoneNumbersV2`), add key rotation, and offer
+onboarding custom resource, the `updateQueueOutboundCallerConfig` and
+`ListPhoneNumbersV2` custom resources in `infra-campaign`, and the
+`number-import` Lambda's `ListPhoneNumbersV2`), add key rotation, and offer
 customer-managed KMS keys. The POC deliberately uses service-owned encryption for
 campaigns onboarding to avoid KMS setup — revisit that per customer.
 
