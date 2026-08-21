@@ -96,9 +96,24 @@ is built in TypeScript by
 | Resource | Type | Role |
 |----------|------|------|
 | `dev-connect-poc-whisper-flow` | `OUTBOUND_WHISPER` | Invokes the ANI Lambda and sets outbound caller ID from the result. Linked as the queue's outbound caller flow by the `UpdateQueueOutboundCallerConfig` custom resource, which also sets the queue's caller ID number from `connect/source-phone-number`. |
-| `dev-connect-poc-campaign-flow` | `CAMPAIGN` | Runs after the customer answers a campaign dial. Currently a no-op that ends the flow. |
-| `dev-connect-poc-campaign` | `ConnectCampaignsV2` | Agentless telephony campaign, capacity 1, referencing the queue, the campaign flow and the source phone number. Tagged `owner=<instance ARN>`, which is what allows the Connect admin website to read it. **Created only when a real source number is set.** |
+| `dev-connect-poc-campaign-contact-flow` | `CONTACT_FLOW` | Runs after the customer answers a campaign dial. A no-op that enables logging and disconnects. |
+| `dev-connect-poc-campaign` | `ConnectCampaignsV2` | Agentless telephony campaign, capacity 1, referencing the queue, the campaign contact flow and the source phone number. Tagged `owner=<instance ARN>`, which is what allows the Connect admin website to read it. **Created only when a real source number is set.** |
 | `dev-connect-poc-contact-list` | S3 bucket | KMS-managed encryption, HTTPS enforced, versioned, all public access blocked. Destroyed with the stack in dev. Holds an illustrative `contacts/sample-contacts.csv`. |
+
+The campaign's flow is `CONTACT_FLOW`, Connect's inbound type, because that is
+the only type `connectContactFlowId` accepts — it is also the only type the
+console's campaign dropdown offers. Two nearby types do not belong there and are
+worth distinguishing, since the brief assumed one of them and this stack once
+used the other:
+
+- `CAMPAIGN` flows drive dialing itself (`PutDialRequest`, wait, evaluate call
+  progress, retry) and are passed as `connectCampaignFlowArn`, a separate
+  property this campaign leaves unset. Contacts are pushed in with
+  `PutOutboundRequestBatch` rather than drawn from a Customer Profiles segment,
+  so there is no attempt cadence for such a flow to manage.
+- `OUTBOUND_WHISPER` flows cannot run on the campaign path at all. Connect runs
+  them only for calls an agent places from the CCP, which is why the whisper
+  flow above is attached to the queue rather than to the campaign.
 
 Two resources authorize the flow-to-Lambda call, and both are required: a
 `lambda:Permission` letting `connect.amazonaws.com` invoke the function, and a

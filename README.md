@@ -22,8 +22,12 @@ The brief above is the original ask, kept for reference. Two things turned out
 differently once built, both documented in
 [Integration Findings](docs/integration-findings.md):
 
-- **The campaign flow does not say hello.** It is a no-op that ends immediately,
-  because anything it did would happen after the customer answered.
+- **The campaign's flow does not say hello, and cannot invoke the whisper flow.**
+  It is a no-op that disconnects immediately, because anything it did would
+  happen after the customer answered. The brief's wiring is not available at all:
+  a campaign's `connectContactFlowId` accepts only `CONTACT_FLOW`, Connect's
+  inbound type, and outbound whisper flows run solely for calls an agent places
+  from the CCP.
 - **Per-contact ANI works only on agent-initiated calls.** Agentless campaign
   dials take their caller ID from the campaign's fixed
   `ConnectSourcePhoneNumber`, set at campaign-creation time, so no flow or Lambda
