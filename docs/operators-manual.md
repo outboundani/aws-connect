@@ -50,7 +50,7 @@ Each parameter is set in one of three ways:
 | `/dev/connect-poc/connect/instance-arn` | `infra-connect` | `infra-connect-admin`, `infra-campaign` | Dynamic (deploy) | Connect instance ARN |
 | `/dev/connect-poc/connect/instance-id` | `infra-connect` | `infra-lambdas` (number-import `CONNECT_INSTANCE_ID`), `infra-campaign` | Dynamic (deploy) | Connect instance id |
 | `/dev/connect-poc/connect/queue-arn` | `infra-connect-admin` | `infra-campaign` | Dynamic (deploy) | Connect queue ARN |
-| `/dev/connect-poc/connect/source-phone-number` | `infra-connect` | `infra-campaign` | Manual placeholder | `TBD` |
+| `/dev/connect-poc/connect/source-phone-number` | `infra-connect` | `infra-campaign` (campaign source number **and** the queue's outbound caller ID) | Manual placeholder | `TBD` |
 
 ### `outboundiq/*` — OutboundIQ runtime configuration
 
@@ -113,12 +113,28 @@ is skipped rather than the stack failing, and a `TBD` placeholder never reaches 
 published flow. Set it whenever the number is claimed.
 
 1. `connect/source-phone-number` — the claimed outbound source phone number in
-   E.164 (owned by `infra-connect`).
+   E.164 (owned by `infra-connect`). It must be claimed on the Connect instance
+   **in the deploy region**: `infra-campaign` resolves its ARN with
+   `ListPhoneNumbersV2` to set the queue's outbound caller ID, and a number that
+   is not found there fails the deploy.
 
 It is read at deploy time, so after setting it run the **Deploy (dev)** workflow via
 `workflow_dispatch` to apply it, then check the campaign stack's
 `SourcePhoneNumberStatus` output to confirm what was applied. Mind the redeploy caveat
 above: a later `infra-connect` deploy resets it to `TBD`.
+
+Setting or clearing this parameter also switches which custom resource writes the
+queue's outbound caller config, so confirm the result on the queue itself:
+
+```bash
+aws connect describe-queue --instance-id <instance-id> --queue-id <queue-id> \
+  --query "Queue.OutboundCallerConfig"
+```
+
+`OutboundFlowId` must remain the whisper flow. What happens to
+`OutboundCallerIdNumberId` when the parameter goes back to `TBD` — cleared, or left
+stale — depends on undocumented API behaviour and has not been verified; record the
+answer here the first time it is observed.
 
 Optionally override:
 
@@ -167,7 +183,10 @@ same way operationally (manual placeholder replaced after deploy):
 - Secret name: `dev-connect-poc-outboundiq-api-key` (created by `infra-lambdas`).
 - Seed value: `CHANGE_ME` — the runtime code rejects this placeholder, so it
   must be replaced with the real key before any Lambda that calls OutboundIQ
-  will succeed.
+  will succeed. `number-import` runs nightly at 02:00 `America/New_York`
+  regardless, so an environment left on the placeholder raises that Lambda's
+  errors and `AuthFailure` alarms every night until the key is set. That is the
+  expected symptom of an unpopulated secret, not a fault in the import.
 - Consumed by: `ani-lookup`, `reporting` (campaign) and `number-import` via the
   `OUTBOUNDIQ_API_KEY_SECRET_ID` environment variable. The key may be stored as
   a raw string or as `{ "apiKey": "..." }`.

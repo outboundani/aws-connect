@@ -48,8 +48,9 @@ make that true:
   supply the wait. See the onboarding limitations in section 7.
 - `infra-campaign` gates the manual call setting on a condition, so both the set and
   unset cases deploy. While `connect/source-phone-number` is `TBD` the campaign
-  resource is skipped entirely, and a placeholder can never reach a published flow.
-  The flows, bucket, and Lambda wiring deploy either way.
+  resource and the phone-number lookup are skipped entirely, the queue gets its
+  whisper flow link without a caller ID number, and a placeholder can never reach a
+  published flow. The flows, bucket, and Lambda wiring deploy either way.
 
 The consequence is that an unconfigured deployment fails at **call time**, not at
 deploy time: calls use the queue's outbound caller ID, and the Lambdas reject the
@@ -92,13 +93,19 @@ the full inventory and CLI syntax.
 
 1. **Load contacts** into the campaign (console/API); the S3 sample list is
    illustrative only.
-2. **Import numbers into OutboundIQ**: invoke the `number-import` Lambda (manual
-   trigger). Start with a dry run to preview, then run for real:
-   - `{ "dryRun": true }` — fetch/map only, no OutboundIQ writes.
-   - `{}` — import all claimed numbers for `CONNECT_INSTANCE_ID`.
+2. **Import numbers into OutboundIQ**: the `number-import` Lambda runs itself
+   nightly at 02:00 `America/New_York`, so no action is required to keep
+   OutboundIQ current. Two reasons to invoke it by hand:
+   - `{ "dryRun": true }` — pre-flight check. Fetches and maps numbers and logs
+     what would be written, with no OutboundIQ writes. Do this once after the
+     API key is set, rather than discovering a misconfiguration at 2 AM.
+   - `{}` — import immediately, when numbers are needed before the next nightly
+     run. Imports all claimed numbers for `CONNECT_INSTANCE_ID`.
    The invocation **fails** (Lambda `Errors` alarm fires) on missing instance
    id, campaign-ensure failure, list failure, or any per-item error; the full
-   summary is logged first. A clean run returns the summary object. See
+   summary is logged first. A clean run returns the summary object. This applies
+   equally to the nightly run: while the API key is still `CHANGE_ME` it fails
+   and alarms every night, which is expected rather than a regression. See
    [Phone Number Import Mapping](phone-import-mapping.md) for what is read from
    Connect, what is sent to OutboundIQ, and which numbers are skipped.
 
@@ -108,6 +115,12 @@ the full inventory and CLI syntax.
    > nothing. On a clean run `dispositionsCreated + dispositionsUpdated` equals the
    > full registry size; anything less means dials resolving to the missing names
    > will be rejected, so re-run until the summary is clean.
+
+3. **Verify the first nightly run** (after the next 02:00 Eastern): confirm a
+   `number-import complete` entry in
+   `/aws/lambda/dev-connect-poc-workflow-number-import` with `errors: 0`. This is
+   the one check that proves the schedule itself works; everything above can pass
+   on a hand-invoked run while the schedule is misconfigured.
 
 ## 5. Smoke test / post-deploy verification
 
@@ -205,6 +218,19 @@ CloudWatch Logs Insights on `contactId` / `dial_id`.
     --connect-instance-id <instance-id> --encryption-config enabled=false
   ```
   Confirm with `get-instance-onboarding-job-status` that it reaches `SUCCEEDED`.
+- **Failed source-number lookup**: `infra-campaign` resolves the claimed number's
+  ARN with `ListPhoneNumbersV2` to set the queue's outbound caller ID, so a
+  `connect/source-phone-number` that is not claimed on this instance **in the
+  deploy region** fails the deploy. It surfaces as a `Custom::ConnectLookupPhoneNumber`
+  failure rather than a message naming the number, and it fails before the campaign
+  resource would reject the same value. Confirm what Connect can actually see:
+  ```bash
+  aws connect list-phone-numbers-v2 --instance-id <instance-id> \
+    --phone-number-prefix "<the E.164 value in SSM>"
+  ```
+  An empty `ListPhoneNumbersSummaryList` is the cause: either claim the number, or
+  correct the parameter. Note the region — the account and region come from the
+  credentials running the deploy.
 - **Post-call DLQ replay**: if the `post-call` DLQ has messages (alarm fired),
   inspect them, fix the downstream cause (e.g. OutboundIQ auth/endpoint), then
   redrive from the DLQ back to the source queue (SQS console "Start DLQ redrive"
@@ -216,6 +242,32 @@ CloudWatch Logs Insights on `contactId` / `dial_id`.
 - **Secret/URL repoint**: rotate the API key or repoint `outboundiq/api-base-url`
   in place; runtime picks it up within the cache TTL (~60s SSM, ~5m secret) with
   no redeploy.
+
+### Releasing a phone number
+
+The queue's outbound caller ID now references the claimed number, and the custom
+resources that write it declare no `onDelete`, so `cdk destroy` of `infra-campaign`
+leaves `dev-connect-poc-queue` (owned by `infra-connect-admin`) still pointing at it.
+
+Clear the queue's outbound caller ID number before releasing a number, using the
+Connect console (**Routing** -> **Queues** -> the queue -> **Outbound caller ID
+number**). Use the console rather than `aws connect
+update-queue-outbound-caller-config`: the console submits the whole
+`OutboundCallerConfig` with the field emptied, which clears it either way, whereas a
+CLI call that merely omits `OutboundCallerIdNumberId` clears it only if the API
+replaces rather than merges. That behaviour is unverified, as noted in the
+[Operators Manual](operators-manual.md) and in
+[infra-campaign](../infra-campaign/README.md#queue-outbound-caller-config).
+
+Confirm the field is actually empty before releasing:
+
+```bash
+aws connect describe-queue --instance-id <instance-id> --queue-id <queue-id> \
+  --query "Queue.OutboundCallerConfig"
+```
+
+Whether Connect refuses the release outright while the reference exists has not been
+confirmed; clearing it first avoids finding out during a teardown.
 
 ### Known onboarding limitations
 

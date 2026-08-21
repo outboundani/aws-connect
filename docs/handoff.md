@@ -93,17 +93,19 @@ Known and accepted as of handoff. Grouped by what a reader would do about them.
 
 ### Operational and scaling gaps
 
-12. **`number-import` is manual-invoke only** — no schedule or event trigger.
-13. **No reconciliation or delete.** A number released in Connect stays in
-    OutboundIQ, and re-running the import overwrites edits made in the
-    OutboundIQ UI.
-14. **Only `+1` and `+44` numbers are parsed**; others are skipped and counted.
-15. **A slow OutboundIQ API can exhaust the reporting Lambda.** Ten records at
+12. **No reconciliation or delete.** The nightly `number-import` only creates and
+    updates, so a number released in Connect stays in OutboundIQ, and any edit
+    made in the OutboundIQ UI to an imported campaign, disposition or ANI is
+    overwritten the following night. Connect is the effective source of truth for
+    every field the import writes.
+13. **Only `+1` and `+44` numbers are parsed**; others are skipped and counted.
+14. **A slow OutboundIQ API can exhaust the reporting Lambda.** Ten records at
     up to 3s each equals the 30s timeout.
-16. **Contact-event delivery is best effort with no reconciliation backstop.**
-17. **Only the `dev` environment exists**, and its account and region resolve
+15. **Contact-event delivery is best effort with no reconciliation backstop.**
+16. **Only the `dev` environment exists**, and its account and region resolve
     from whoever deploys.
-18. **No CloudWatch dashboard** — alarms only.
-19. **Placeholders must be replaced after deploy**: the `CHANGE_ME` API key and
+17. **No CloudWatch dashboard** — alarms only.
+18. **Placeholders must be replaced after deploy**: the `CHANGE_ME` API key and
     the `TBD` source phone number. Redeploying `infra-connect` resets the phone
-    number to `TBD`.
+    number to `TBD`. Until the API key is replaced, the nightly `number-import`
+    fails and alarms every night.

@@ -4,6 +4,7 @@ import {
   CfnCondition,
   CfnOutput,
   CfnResource,
+  CustomResource,
   Fn,
   RemovalPolicy,
   Stack,
@@ -18,6 +19,7 @@ import * as ssm from "aws-cdk-lib/aws-ssm";
 import {
   AwsCustomResource,
   AwsCustomResourcePolicy,
+  AwsSdkCall,
   PhysicalResourceId,
 } from "aws-cdk-lib/custom-resources";
 import { EnvironmentConfig } from "../config/environments";
@@ -32,6 +34,19 @@ export interface CampaignStackProps extends StackProps {
 /** Extracts the trailing id segment from a Connect ARN, e.g. `.../contact-flow/<id>`. */
 function idFromArn(arn: string, separator: string): string {
   return Fn.select(1, Fn.split(separator, arn));
+}
+
+/** Response path of the single number `LookupSourcePhoneNumber` filters down to. */
+const SOURCE_PHONE_NUMBER_ARN_PATH = "ListPhoneNumbersSummaryList.0.PhoneNumberArn";
+
+/**
+ * Applies a CloudFormation condition to an `AwsCustomResource`. The condition has
+ * to land on the `CfnResource` two levels down, since the L2 wraps a
+ * `CustomResource` which in turn wraps the CloudFormation resource.
+ */
+function applyCondition(resource: AwsCustomResource, condition: CfnCondition): void {
+  const inner = resource.node.findChild("Resource") as CustomResource;
+  (inner.node.defaultChild as CfnResource).cfnOptions.condition = condition;
 }
 
 /**
@@ -117,41 +132,95 @@ export class CampaignStack extends Stack {
       stringValue: whisperFlow.attrContactFlowArn,
     });
 
-    // Link the whisper flow to the queue as its outbound caller flow. This is
-    // done via a custom resource SDK call (rather than in infra-connect-admin)
-    // because the flow doesn't exist yet when the queue is first created.
-    // The call is idempotent and re-runs on every update, so re-deploying
-    // infra-campaign keeps the link consistent.
-    new AwsCustomResource(this, "LinkWhisperFlowToQueue", {
+    // --- Queue outbound caller config (whisper flow + caller ID number) ---
+    // Both live here rather than in infra-connect-admin: the whisper flow does
+    // not exist when the queue is first created, and declaring
+    // outboundCallerConfig on the CfnQueue would make CloudFormation a competing
+    // owner of a field this stack also writes out of band.
+    //
+    // updateQueueOutboundCallerConfig takes OutboundCallerConfig as a whole and
+    // AWS does not document whether omitted members are merged or replaced, so
+    // every call sends every field it manages and exactly one of the two runs per
+    // deploy (they are gated on opposite conditions). OutboundCallerIdName is
+    // deliberately left unmanaged, so the number is what the customer sees.
+    const outboundCallerConfigCall = (callerIdNumber?: string): AwsSdkCall => ({
+      service: "Connect",
+      action: "updateQueueOutboundCallerConfig",
+      parameters: {
+        InstanceId: instanceId,
+        QueueId: idFromArn(queueArn, "/queue/"),
+        OutboundCallerConfig: {
+          OutboundFlowId: idFromArn(whisperFlow.attrContactFlowArn, "/contact-flow/"),
+          ...(callerIdNumber ? { OutboundCallerIdNumberId: callerIdNumber } : {}),
+        },
+      },
+      physicalResourceId: PhysicalResourceId.of(whisperFlow.attrContactFlowArn),
+    });
+
+    // Pre-number case: link the flow alone, so an agent-initiated call still runs
+    // the ANI lookup before a number has been claimed.
+    const flowOnlyCall = outboundCallerConfigCall();
+    const linkFlowOnly = new AwsCustomResource(this, "LinkWhisperFlowToQueue", {
       resourceType: "Custom::ConnectLinkWhisperFlow",
-      onCreate: {
-        service: "Connect",
-        action: "updateQueueOutboundCallerConfig",
-        parameters: {
-          InstanceId: instanceId,
-          QueueId: idFromArn(queueArn, "/queue/"),
-          OutboundCallerConfig: {
-            OutboundFlowId: idFromArn(whisperFlow.attrContactFlowArn, "/contact-flow/"),
-          },
-        },
-        physicalResourceId: PhysicalResourceId.of(whisperFlow.attrContactFlowArn),
-      },
-      onUpdate: {
-        service: "Connect",
-        action: "updateQueueOutboundCallerConfig",
-        parameters: {
-          InstanceId: instanceId,
-          QueueId: idFromArn(queueArn, "/queue/"),
-          OutboundCallerConfig: {
-            OutboundFlowId: idFromArn(whisperFlow.attrContactFlowArn, "/contact-flow/"),
-          },
-        },
-        physicalResourceId: PhysicalResourceId.of(whisperFlow.attrContactFlowArn),
-      },
+      onCreate: flowOnlyCall,
+      onUpdate: flowOnlyCall,
       policy: AwsCustomResourcePolicy.fromSdkCalls({
         resources: AwsCustomResourcePolicy.ANY_RESOURCE,
       }),
-    }).node.addDependency(whisperFlow);
+    });
+    linkFlowOnly.node.addDependency(whisperFlow);
+    applyCondition(linkFlowOnly, sourcePhoneNumberUnset);
+
+    // OutboundCallerIdNumberId needs a phone-number id or ARN, but the SSM
+    // parameter holds E.164 and reaches the template as an
+    // AWS::SSM::Parameter::Value<String> parameter that CloudFormation resolves at
+    // deploy time, so it cannot be converted in code. ListPhoneNumbersV2 returns
+    // PhoneNumberArn, which is the format the queue API documents.
+    //
+    // Two limits worth knowing: PhoneNumberPrefix is validated against
+    // \+?[0-9]{1,11}, which a +1 number fits exactly but a longer subscriber
+    // number (e.g. +44) does not; and the API only returns numbers claimed in the
+    // calling region.
+    const lookupCall: AwsSdkCall = {
+      service: "Connect",
+      action: "listPhoneNumbersV2",
+      parameters: {
+        InstanceId: instanceId,
+        PhoneNumberPrefix: sourcePhoneNumber,
+        MaxResults: 1,
+      },
+      outputPaths: [SOURCE_PHONE_NUMBER_ARN_PATH],
+      // Keyed on the number so changing the parameter re-resolves the ARN.
+      physicalResourceId: PhysicalResourceId.of(sourcePhoneNumber),
+    };
+    const sourceNumberLookup = new AwsCustomResource(this, "LookupSourcePhoneNumber", {
+      resourceType: "Custom::ConnectLookupPhoneNumber",
+      onCreate: lookupCall,
+      onUpdate: lookupCall,
+      policy: AwsCustomResourcePolicy.fromSdkCalls({
+        resources: AwsCustomResourcePolicy.ANY_RESOURCE,
+      }),
+    });
+    applyCondition(sourceNumberLookup, sourcePhoneNumberSet);
+
+    // getResponseField fails the deploy when the list came back empty, i.e. the
+    // parameter names a number that is not claimed on this instance in this
+    // region. That is the same value the campaign resource below would reject, so
+    // it adds no new failure mode -- but it surfaces first, and as a custom
+    // resource error. See docs/deployment-runbook.md.
+    const flowAndNumberCall = outboundCallerConfigCall(
+      sourceNumberLookup.getResponseField(SOURCE_PHONE_NUMBER_ARN_PATH),
+    );
+    const linkFlowAndNumber = new AwsCustomResource(this, "LinkQueueOutboundCaller", {
+      resourceType: "Custom::ConnectLinkQueueOutboundCaller",
+      onCreate: flowAndNumberCall,
+      onUpdate: flowAndNumberCall,
+      policy: AwsCustomResourcePolicy.fromSdkCalls({
+        resources: AwsCustomResourcePolicy.ANY_RESOURCE,
+      }),
+    });
+    linkFlowAndNumber.node.addDependency(whisperFlow);
+    applyCondition(linkFlowAndNumber, sourcePhoneNumberSet);
 
     // --- Campaign flow (runs once the customer answers) ---
     const campaignFlow = new connect.CfnContactFlow(this, "CampaignFlow", {

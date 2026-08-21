@@ -70,15 +70,20 @@ outbound caller flow and because the campaign references it.
 | Object | Name | Configuration |
 |--------|------|---------------|
 | Hours of operation | `dev-connect-poc-hours` | Mon–Fri, 09:00–17:00, `America/New_York` |
-| Queue | `dev-connect-poc-queue` | Outbound campaign queue, attached to the hours above |
+| Queue | `dev-connect-poc-queue` | Outbound campaign queue, attached to the hours above. Its outbound caller flow and caller ID number are set later by `infra-campaign` (see below) |
 | Routing profile | `dev-connect-poc-routing` | `VOICE` concurrency 1, default outbound queue as above |
 | Security profile | `dev-connect-poc-security` | `BasicAgentAccess`, `OutboundCallAccess` |
 | Sample agent | `sample.agent` | Soft phone, auto-accept off, after-contact-work 0. **Only created when a password is supplied.** |
 
-The queue's outbound caller flow is deliberately **not** set here. It is linked
-by `infra-campaign` after the whisper flow exists, which avoids a cross-stack
-ordering problem where the flow does not yet exist when the queue is first
-created.
+The queue's outbound caller flow and caller ID number are deliberately **not**
+set here. Both are written by `infra-campaign` after the whisper flow exists,
+which avoids a cross-stack ordering problem where the flow does not yet exist
+when the queue is first created. Declaring `OutboundCallerConfig` on the queue
+would also make CloudFormation a competing owner of a field `infra-campaign`
+writes out of band, so the property is left off this resource entirely.
+
+The caller ID **name** is left unset on purpose, so the number is what the
+customer sees. A name set by hand in the console may not survive a deploy.
 
 ## Contact flows and campaign
 
@@ -90,7 +95,7 @@ is built in TypeScript by
 
 | Resource | Type | Role |
 |----------|------|------|
-| `dev-connect-poc-whisper-flow` | `OUTBOUND_WHISPER` | Invokes the ANI Lambda and sets outbound caller ID from the result. Linked as the queue's outbound caller flow by the `UpdateQueueOutboundCallerConfig` custom resource. |
+| `dev-connect-poc-whisper-flow` | `OUTBOUND_WHISPER` | Invokes the ANI Lambda and sets outbound caller ID from the result. Linked as the queue's outbound caller flow by the `UpdateQueueOutboundCallerConfig` custom resource, which also sets the queue's caller ID number from `connect/source-phone-number`. |
 | `dev-connect-poc-campaign-flow` | `CAMPAIGN` | Runs after the customer answers a campaign dial. Currently a no-op that ends the flow. |
 | `dev-connect-poc-campaign` | `ConnectCampaignsV2` | Agentless telephony campaign, capacity 1, referencing the queue, the campaign flow and the source phone number. Tagged `owner=<instance ARN>`, which is what allows the Connect admin website to read it. **Created only when a real source number is set.** |
 | `dev-connect-poc-contact-list` | S3 bucket | KMS-managed encryption, HTTPS enforced, versioned, all public access blocked. Destroyed with the stack in dev. Holds an illustrative `contacts/sample-contacts.csv`. |
@@ -106,6 +111,13 @@ else still deploys, so the stack stays green before a number is claimed and the
 environment is ready the moment it is. The `SourcePhoneNumberStatus` output
 reports which case applied.
 
+The same condition selects which of two custom resources writes the queue's
+outbound caller config. While the number is `TBD` only the whisper flow is
+linked; once it is set, a `ListPhoneNumbersV2` lookup resolves the number's ARN
+and a single call sets the flow and the caller ID number together. Sending both
+in one call avoids depending on whether the API merges or replaces the omitted
+members of `OutboundCallerConfig`, which AWS does not document.
+
 ## Lambdas
 
 Created by [lambdas-stack.ts](../infra-lambdas/lib/stacks/lambdas-stack.ts), all
@@ -116,9 +128,10 @@ Node.js 24, 256 MB, X-Ray active, bundled from the sibling workflow components.
 | `dev-connect-poc-workflow-ani-lookup` | 8s | Connect whisper flow (synchronous) |
 | `dev-connect-poc-workflow-post-call` | 30s | EventBridge `DISCONNECTED` contact events |
 | `dev-connect-poc-workflow-reporting` | 30s | Post-call SQS queue (batch 10) |
-| `dev-connect-poc-workflow-number-import` | 120s | Manual invoke only |
+| `dev-connect-poc-workflow-number-import` | 900s | Nightly at 02:00 `America/New_York` (EventBridge Scheduler), plus manual invoke |
 
-Supporting resources: the post-call SQS queue and its dead-letter queue, a
+Supporting resources: the nightly `dev-connect-poc-number-import-nightly`
+schedule, the post-call SQS queue and its dead-letter queue, a
 dead-letter queue for failed contact-event delivery, the OutboundIQ API key
 secret, the API base URL parameter, an SNS alarm topic and the CloudWatch alarms.
 See [Post-Call Architecture](post-call-architecture.md) for how these fit
@@ -153,10 +166,13 @@ Runbook](deployment-runbook.md):
 1. **Replace the API key placeholder** in Secrets Manager.
 2. **Claim an outbound phone number** in the Connect console, then set
    `connect/source-phone-number` and re-run the deploy so the campaign is
-   created.
+   created and the queue's caller ID number is set. The number must be claimed on
+   this instance in the deploy region, because the deploy resolves its ARN with
+   `ListPhoneNumbersV2`.
 
-Then invoke `number-import` to register campaigns, dispositions and ANIs in
-OutboundIQ, and load contacts into the campaign. Mind the redeploy caveat in the
+`number-import` then registers campaigns, dispositions and ANIs in OutboundIQ on
+its nightly schedule; invoke it by hand only to avoid waiting for the next run.
+Load contacts into the campaign. Mind the redeploy caveat in the
 [Operators Manual](operators-manual.md): redeploying `infra-connect` resets the
 phone number parameter to `TBD`.
 
