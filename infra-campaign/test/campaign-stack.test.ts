@@ -32,7 +32,39 @@ describe("CampaignStack", () => {
   it("creates the whisper and campaign contact flows", () => {
     template.resourceCountIs("AWS::Connect::ContactFlow", 2);
     template.hasResourceProperties("AWS::Connect::ContactFlow", { Type: "OUTBOUND_WHISPER" });
-    template.hasResourceProperties("AWS::Connect::ContactFlow", { Type: "CAMPAIGN" });
+    template.hasResourceProperties("AWS::Connect::ContactFlow", {
+      Type: "CONTACT_FLOW",
+      Name: "dev-connect-poc-campaign-contact-flow",
+    });
+  });
+
+  it("gives the campaign a CONTACT_FLOW, the only type the field accepts", () => {
+    // connectContactFlowId is the post-answer customer experience and takes
+    // Connect's inbound type. A CAMPAIGN flow drives dialing and belongs in
+    // connectCampaignFlowArn; an OUTBOUND_WHISPER flow cannot run here at all.
+    const flows = template.findResources("AWS::Connect::ContactFlow");
+    const contactFlows = Object.entries(flows).filter(
+      ([, r]) => r.Properties.Type === "CONTACT_FLOW",
+    );
+    expect(contactFlows).toHaveLength(1);
+    const [logicalId] = contactFlows[0];
+
+    const campaigns = template.findResources("AWS::ConnectCampaignsV2::Campaign");
+    const campaign = Object.values(campaigns)[0];
+    const contactFlowId =
+      campaign.Properties.ChannelSubtypeConfig.Telephony.DefaultOutboundConfig.ConnectContactFlowId;
+    expect(JSON.stringify(contactFlowId)).toContain(logicalId);
+  });
+
+  it("campaign contact flow is an inert flow terminating in a disconnect", () => {
+    const flows = template.findResources("AWS::Connect::ContactFlow");
+    const contactFlow = Object.values(flows).find((r) => r.Properties.Type === "CONTACT_FLOW");
+    const content = JSON.stringify(contactFlow?.Properties.Content);
+    expect(content).toContain("DisconnectParticipant");
+    // Nothing here can influence the number the prospect saw: the campaign
+    // placed the call before this flow ran.
+    expect(content).not.toContain("CompleteOutboundCall");
+    expect(content).not.toContain("InvokeLambdaFunction");
   });
 
   it("whisper flow invokes the ANI Lambda with correct parameters", () => {

@@ -74,9 +74,11 @@ Known and accepted as of handoff. Grouped by what a reader would do about them.
    cannot reuse the validated whisper flow — outbound whisper flows are
    agent-only — so it reuses the OutboundIQ contract instead. See [Integration
    Findings](integration-findings.md).
-2. **The campaign flow is a no-op.** It ends immediately and its
-   `whisperFlowArn` token is accepted but unused, because transferring after
-   answer could not change caller ID.
+2. **The campaign's contact flow is a no-op.** It disconnects immediately,
+   because anything it did would happen after the number was presented. It is a
+   `CONTACT_FLOW`, the only type `connectContactFlowId` accepts — the whisper
+   flow cannot be selected there, whatever the brief assumed. See [Integration
+   Findings](integration-findings.md#attaching-the-whisper-flow-to-the-campaign).
 3. **Agent dispositions are not registered.** The explicit `disposition`
    attribute branch in `resolveDisposition` would produce a name OutboundIQ
    rejects, so nothing sets it today.

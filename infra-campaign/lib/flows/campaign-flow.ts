@@ -1,31 +1,46 @@
 /**
- * Builds the Amazon Connect campaign flow content (JSON string). Enables
- * logging and ends the flow. For agentless campaigns the campaign dialer
- * handles the outbound call; this flow runs after the customer answers.
+ * Builds the Amazon Connect contact flow content (JSON string) the campaign
+ * runs when a dial is answered.
  *
- * NOTE: see whisper-flow.ts for the flow-language schema caveat.
+ * Flow: Logging → Disconnect
+ *
+ * The flow is deliberately a no-op. An agentless campaign has already placed
+ * the call by the time this runs, so nothing here can affect the number the
+ * prospect saw -- see docs/integration-findings.md.
+ *
+ * The type is CONTACT_FLOW, Connect's inbound type, which is the only type
+ * `connectContactFlowId` accepts. A CAMPAIGN-type flow is a different thing
+ * (dial orchestration, passed as `connectCampaignFlowArn`, left unset here) and
+ * an OUTBOUND_WHISPER flow cannot run on this path at all.
+ *
+ * NOTE: see whisper-flow.ts for the flow-language schema caveat. The
+ * terminator is DisconnectParticipant rather than the EndFlowExecution the
+ * whisper flow uses, because this flow holds a live call that should be hung
+ * up.
  */
-export interface CampaignFlowTokens {
-  /** ARN of the whisper flow (reserved for future TransferToFlow wiring). */
-  whisperFlowArn: string;
-}
-
 const IDS = {
-  disconnect: "10000000-0000-4000-8000-000000000001",
+  logging: "10000000-0000-4000-8000-000000000001",
+  disconnect: "10000000-0000-4000-8000-000000000002",
 } as const;
 
-export function buildCampaignFlowContent(_tokens: CampaignFlowTokens): string {
+export function buildCampaignContactFlowContent(): string {
   const flow = {
     Version: "2019-10-30",
-    StartAction: IDS.disconnect,
+    StartAction: IDS.logging,
     Metadata: {
-      EntryPointPosition: { X: 20, Y: 20 },
+      entryPointPosition: { x: 40, y: 40 },
       ActionMetadata: {},
     },
     Actions: [
       {
+        Identifier: IDS.logging,
+        Type: "UpdateFlowLoggingBehavior",
+        Parameters: { FlowLoggingBehavior: "Enabled" },
+        Transitions: { NextAction: IDS.disconnect },
+      },
+      {
         Identifier: IDS.disconnect,
-        Type: "EndFlowExecution",
+        Type: "DisconnectParticipant",
         Parameters: {},
         Transitions: {},
       },

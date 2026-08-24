@@ -89,6 +89,30 @@ the full inventory and CLI syntax.
 > step. Delivery is best-effort, so the post-call pipeline may occasionally miss
 > a disconnect; the EventBridge target DLQ captures delivered-but-failed events.
 
+The steps above are the manual configuration that exists. Everything else is
+owned by CloudFormation and belongs in code, not the Connect console.
+[infra-campaign](../infra-campaign) owns the contact flows' names, types and
+content, the queue's outbound caller config, and the campaign's settings —
+including which contact flow, queue and source number it references, and whether
+answering-machine detection is on. The queue itself is created by
+[infra-connect-admin](../infra-connect-admin); `infra-campaign` only reads its
+ARN and writes its outbound caller config.
+
+One property of a console edit is worth knowing, because the obvious assumption
+is wrong. CloudFormation does not continuously reconcile drift, so an edit made
+in the console is **not** undone by the next deploy on its own. It persists until
+something changes that resource's properties in the template, at which point it
+is overwritten without warning. Until then the console and the template disagree
+and only the console is visible. To check a live campaign:
+
+```bash
+aws connectcampaignsv2 describe-campaign --id <campaign-id>
+```
+
+Compare `channelSubtypeConfig.telephony.defaultOutboundConfig.connectContactFlowId`
+with the flow the template creates. A mismatch means the campaign was edited out
+of band; changing the flow in code and deploying restores it.
+
 ## 4. Load contacts and import numbers
 
 1. **Load contacts** into the campaign (console/API); the S3 sample list is

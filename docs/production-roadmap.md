@@ -133,6 +133,18 @@ flow, because outbound whisper flows run only for agent-initiated calls. It
 reuses the OutboundIQ contract instead. See [Integration
 Findings](integration-findings.md#startoutboundvoicecontact-the-recommended-path).
 
+A second lever exists and is unused. `AWS::ConnectCampaignsV2::Campaign` takes an
+optional `connectCampaignFlowArn` — a `CAMPAIGN`-type flow that orchestrates
+dialing itself (`PutDialRequest`, wait, evaluate call progress, retry) and is the
+in-Connect answer to some of what P1.4 rebuilds. The POC never set it, and never
+weighed whether to — it is an open option, not a rejected one. Two things bear on
+that evaluation: contacts are pushed in with
+`PutOutboundRequestBatch` rather than drawn from a Customer Profiles segment, so
+there is no attempt cadence for such a flow to manage today; and adopting it
+would mean writing real dial logic plus a `CfnContactFlowVersion`, since the
+property takes a versioned ARN. It would still not deliver per-prospect ANI,
+which is the constraint driving the move to `StartOutboundVoiceContact`.
+
 ### Phase 2 — Harden the integration
 
 | ID | Work item | Depends on | Estimate |

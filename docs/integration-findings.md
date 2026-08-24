@@ -93,12 +93,12 @@ reasons, either of which alone is sufficient:
 1. **Caller ID is bound at campaign-creation time.** The
    `AWS::ConnectCampaignsV2::Campaign` resource takes a single
    `ConnectSourcePhoneNumber`, applied to every dial the campaign places.
-2. **The campaign flow runs too late.** It begins executing once the customer
-   answers, at which point the number has already been presented. The flow in
-   [campaign-flow.ts](../infra-campaign/lib/flows/campaign-flow.ts) is
-   consequently a no-op that ends immediately; its `whisperFlowArn` token is
-   accepted but not wired to a `TransferToFlow`, because transferring after
-   answer could not change caller ID either.
+2. **The campaign's contact flow runs too late.** It begins executing once the
+   customer answers, at which point the number has already been presented. The
+   flow in [campaign-flow.ts](../infra-campaign/lib/flows/campaign-flow.ts) is
+   consequently a no-op that enables logging and disconnects. Transferring it to
+   the whisper flow would not help, because transferring after answer could not
+   change caller ID either.
 
 This is observable at runtime rather than merely theoretical. For campaign
 dials, `post-call` finds no `outbound_ani` attribute on the contact, falls back
@@ -115,7 +115,32 @@ accurately but does not optimize them.
 
 The SOW names three alternatives to assess if the primary approach did not
 behave as expected. Since it behaved as expected on one path and not the other,
-each is assessed specifically for the campaign path.
+each is assessed specifically for the campaign path. The first entry below is
+not from the SOW; it is here because it is what anyone seeing a working whisper
+flow proposes next, and the answer is a flat constraint rather than a judgement.
+
+### Attaching the whisper flow to the campaign
+
+**Not possible.** The campaign's `connectContactFlowId` accepts only
+`CONTACT_FLOW`, Connect's inbound type — which is also the only type the
+console's campaign dropdown offers. An `OUTBOUND_WHISPER` flow cannot be
+selected there at all, because Connect runs whisper flows only for calls an
+agent places from the CCP. That is the same constraint that confines the
+validated path to agent dials, and it is why the whisper flow is attached to the
+queue rather than to the campaign.
+
+Copying the whisper flow's contents into a `CONTACT_FLOW` does not recover
+anything either, for the reason in the previous section: `CompleteOutboundCall`
+runs before placement, and the campaign's flow starts after answer.
+
+A third type is worth naming to keep the vocabulary straight, since it sounds
+like the one wanted. A `CAMPAIGN` flow orchestrates dialing itself
+(`PutDialRequest`, wait, evaluate call progress, retry) and is passed as the
+separate `connectCampaignFlowArn` property, which this campaign leaves unset;
+contacts are pushed in with `PutOutboundRequestBatch` rather than drawn from a
+Customer Profiles segment, so there is no attempt cadence for such a flow to
+manage. It governs how dials are paced and retried, never which number they
+present.
 
 ### Customer queue flow
 

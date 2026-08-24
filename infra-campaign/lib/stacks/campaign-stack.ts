@@ -25,7 +25,7 @@ import {
 import { EnvironmentConfig } from "../config/environments";
 import { resourceName, ssmParamPath } from "../config/naming";
 import { buildWhisperFlowContent } from "../flows/whisper-flow";
-import { buildCampaignFlowContent } from "../flows/campaign-flow";
+import { buildCampaignContactFlowContent } from "../flows/campaign-flow";
 
 export interface CampaignStackProps extends StackProps {
   config: EnvironmentConfig;
@@ -51,8 +51,8 @@ function applyCondition(resource: AwsCustomResource, condition: CfnCondition): v
 
 /**
  * Outbound campaign resources: the contact-list bucket + sample list, the
- * whisper and campaign contact flows, the agentless connectcampaignsv2 campaign,
- * and the Connect -> ANI Lambda invoke permission.
+ * whisper and campaign contact flows, the agentless connectcampaignsv2
+ * campaign, and the Connect -> ANI Lambda invoke permission.
  */
 export class CampaignStack extends Stack {
   constructor(scope: Construct, id: string, props: CampaignStackProps) {
@@ -222,13 +222,18 @@ export class CampaignStack extends Stack {
     linkFlowAndNumber.node.addDependency(whisperFlow);
     applyCondition(linkFlowAndNumber, sourcePhoneNumberSet);
 
-    // --- Campaign flow (runs once the customer answers) ---
-    const campaignFlow = new connect.CfnContactFlow(this, "CampaignFlow", {
+    // --- Campaign contact flow (runs once the customer answers) ---
+    // CONTACT_FLOW, not CAMPAIGN: connectContactFlowId below is the post-answer
+    // customer experience and only accepts Connect's inbound type. CAMPAIGN
+    // flows drive dialing itself and belong in connectCampaignFlowArn, which is
+    // left unset -- contacts are pushed in with PutOutboundRequestBatch rather
+    // than drawn from a Customer Profiles segment.
+    const campaignContactFlow = new connect.CfnContactFlow(this, "CampaignContactFlow", {
       instanceArn,
-      name: resourceName(config, "campaign-flow"),
-      type: "CAMPAIGN",
-      description: "Outbound campaign flow.",
-      content: buildCampaignFlowContent({ whisperFlowArn: whisperFlow.attrContactFlowArn }),
+      name: resourceName(config, "campaign-contact-flow"),
+      type: "CONTACT_FLOW",
+      description: "Runs when an outbound campaign dial is answered.",
+      content: buildCampaignContactFlowContent(),
     });
 
     // --- Allow Amazon Connect to invoke the ANI Lambda from the flow ---
@@ -270,7 +275,10 @@ export class CampaignStack extends Stack {
           connectQueueId: idFromArn(queueArn, "/queue/"),
           outboundMode: { agentlessConfig: {} },
           defaultOutboundConfig: {
-            connectContactFlowId: idFromArn(campaignFlow.attrContactFlowArn, "/contact-flow/"),
+            connectContactFlowId: idFromArn(
+              campaignContactFlow.attrContactFlowArn,
+              "/contact-flow/",
+            ),
             connectSourcePhoneNumber: sourcePhoneNumber,
             answerMachineDetectionConfig: {
               enableAnswerMachineDetection: false,
@@ -280,7 +288,7 @@ export class CampaignStack extends Stack {
       },
     });
     campaign.cfnOptions.condition = sourcePhoneNumberSet;
-    campaign.node.addDependency(campaignFlow);
+    campaign.node.addDependency(campaignContactFlow);
 
     const campaignArnParam = new ssm.StringParameter(this, "CampaignArnParam", {
       parameterName: ssmParamPath(config, "campaign/campaign-arn"),
