@@ -26,6 +26,7 @@ import { EnvironmentConfig } from "../config/environments";
 import { resourceName, ssmParamPath } from "../config/naming";
 import { buildWhisperFlowContent } from "../flows/whisper-flow";
 import { buildCampaignContactFlowContent } from "../flows/campaign-flow";
+import { buildCampaignDialFlowContent } from "../flows/campaign-dial-flow";
 
 export interface CampaignStackProps extends StackProps {
   config: EnvironmentConfig;
@@ -51,8 +52,8 @@ function applyCondition(resource: AwsCustomResource, condition: CfnCondition): v
 
 /**
  * Outbound campaign resources: the contact-list bucket + sample list, the
- * whisper and campaign contact flows, the agentless connectcampaignsv2
- * campaign, and the Connect -> ANI Lambda invoke permission.
+ * whisper, campaign contact and campaign dial flows, the agentless
+ * connectcampaignsv2 campaign, and the Connect -> ANI Lambda invoke permission.
  */
 export class CampaignStack extends Stack {
   constructor(scope: Construct, id: string, props: CampaignStackProps) {
@@ -234,6 +235,44 @@ export class CampaignStack extends Stack {
       type: "CONTACT_FLOW",
       description: "Runs when an outbound campaign dial is answered.",
       content: buildCampaignContactFlowContent(),
+    });
+
+    // --- Campaign dial flow (chooses the source number, then dials) ---
+    // CAMPAIGN, the type connectCampaignFlowArn takes. Unlike the two flows
+    // above, no resource here consumes it: campaigns are created by hand in the
+    // Connect console and attached with
+    // `aws connectcampaignsv2 update-campaign-flow-association`, so what this
+    // stack owns is the flow and its published version.
+    const campaignDialFlow = new connect.CfnContactFlow(this, "CampaignDialFlow", {
+      instanceArn,
+      name: resourceName(config, "campaign-dial-flow"),
+      type: "CAMPAIGN",
+      description: "Sets the campaign dial's source number to the ANI OutboundIQ assigns.",
+      content: buildCampaignDialFlowContent({ aniLookupArn }),
+    });
+
+    // connectCampaignFlowArn only accepts a versioned ARN. This resource takes
+    // no content of its own -- it snapshots whatever the flow holds when it is
+    // created -- so editing the flow above does NOT publish a new version.
+    // Both of its properties replace the resource on update, so changing this
+    // description is what publishes one, and a campaign stays pinned to the
+    // version it was associated with until it is re-associated.
+    // ContactFlowId is validated as a full contact-flow ARN, not a bare id.
+    const campaignDialFlowVersion = new connect.CfnContactFlowVersion(
+      this,
+      "CampaignDialFlowVersion",
+      {
+        contactFlowId: campaignDialFlow.attrContactFlowArn,
+        description: "v1 - initial published version",
+      },
+    );
+
+    // The value an operator pastes into update-campaign-flow-association.
+    new ssm.StringParameter(this, "CampaignDialFlowVersionArnParam", {
+      parameterName: ssmParamPath(config, "campaign/dial-flow-version-arn"),
+      stringValue: campaignDialFlowVersion.attrContactFlowVersionArn,
+      description:
+        "Versioned ARN of the campaign dial flow, for connectCampaignFlowArn on a manually created campaign.",
     });
 
     // --- Allow Amazon Connect to invoke the ANI Lambda from the flow ---

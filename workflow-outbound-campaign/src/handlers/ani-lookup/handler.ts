@@ -1,8 +1,8 @@
-import type { ConnectContactFlowEvent } from "aws-lambda";
 import { assignAni } from "../../common/outboundiqClient";
 import { instanceIdFromArn } from "../../common/arns";
 import { outboundCampaignId } from "../../common/campaignIds";
 import { recordAssignedAni } from "../../common/connectContact";
+import { resolvePhoneNumberArn } from "../../common/connectPhoneNumbers";
 import { ApiTimeoutError, AuthenticationError, MalformedResponseError } from "../../common/errors";
 import { Logger } from "../../common/logger";
 import { emitMetric, standardDimensions } from "../../common/metrics";
@@ -11,51 +11,97 @@ const HANDLER = "ani-lookup";
 const DIMENSIONS = standardDimensions(HANDLER);
 
 /**
- * Response returned to the Amazon Connect contact flow. Connect requires a flat
- * map of string values. The flow reads `outbound_ani` to set the outbound
- * caller ID; an empty value makes Connect use the queue's configured caller ID,
- * which is the fallback. `status` is carried for flow logs and future branching
- * — the whisper flow does not read it today.
+ * The part of a flow invoke this handler reads.
+ *
+ * The whisper flow delivers a full `ConnectContactFlowEvent`. A campaign flow
+ * invokes this same Lambda to choose the number for a dial that has not been
+ * placed yet, so there may be no contact at all: every field below is optional
+ * and the prospect number is taken from the invoke's `Parameters` first.
+ */
+export interface AniLookupEvent {
+  Details?: {
+    Parameters?: Record<string, string> | null;
+    ContactData?: {
+      Attributes?: Record<string, string> | null;
+      ContactId?: string;
+      InitialContactId?: string | null;
+      CustomerEndpoint?: { Address?: string | null } | null;
+      InstanceARN?: string | null;
+    };
+  };
+}
+
+/**
+ * Response returned to the Amazon Connect flow. Connect requires a flat map of
+ * string values.
+ *
+ * The whisper flow reads `outbound_ani` to set the outbound caller ID. A
+ * campaign flow's dial request cannot use E.164 — its `SourceEndpoint` takes a
+ * `CONNECT_PHONENUMBER_ARN` — so `outbound_ani_arn` carries the same number in
+ * that form. An empty value on either makes Connect place the call with the
+ * number configured on the queue or campaign, which is the fallback. `status`
+ * is carried for flow logs and future branching; neither flow reads it today.
  */
 export interface AniLookupResult {
   outbound_ani: string;
+  outbound_ani_arn: string;
   status: "assigned" | "fallback";
 }
 
-function readAttribute(event: ConnectContactFlowEvent, key: string): string | undefined {
-  const params = event.Details.Parameters ?? {};
-  const attrs = event.Details.ContactData.Attributes ?? {};
+/** Empty values: Connect places the call with its configured number. */
+function fallback(): AniLookupResult {
+  return { outbound_ani: "", outbound_ani_arn: "", status: "fallback" };
+}
+
+function readAttribute(event: AniLookupEvent, key: string): string | undefined {
+  const params = event.Details?.Parameters ?? {};
+  const attrs = event.Details?.ContactData?.Attributes ?? {};
   const value = params[key] ?? attrs[key];
   return value ? String(value) : undefined;
 }
 
 /**
- * Amazon Connect flow-invoke handler. Looks up the preferred outbound ANI for
- * the prospect via OutboundIQ and returns it to the whisper flow. On any API
- * failure it returns an empty ANI with a `fallback` status, which makes Connect
- * place the call with the queue's configured outbound caller ID.
+ * The instance id, from the contact's ARN when there is a contact and from the
+ * environment otherwise. This drives more than the ARN lookup:
+ * `outboundCampaignId` derives the OutboundIQ campaign name from it, which is
+ * how an assignment is attributed.
  */
-export async function handler(event: ConnectContactFlowEvent): Promise<AniLookupResult> {
-  const contactId = event.Details.ContactData.ContactId;
+function resolveInstanceId(instanceArn: string | null | undefined): string | undefined {
+  const fromArn = instanceIdFromArn(instanceArn ?? undefined);
+  if (fromArn) {
+    return fromArn;
+  }
+  return process.env.CONNECT_INSTANCE_ID?.trim() || undefined;
+}
+
+/**
+ * Amazon Connect flow-invoke handler. Looks up the preferred outbound ANI for
+ * the prospect via OutboundIQ and returns it, in both E.164 and ARN form, to
+ * whichever flow asked: the whisper flow for an agent-initiated call, or a
+ * campaign flow for a campaign dial. On any API failure it returns empty values
+ * with a `fallback` status, which makes Connect place the call with the number
+ * configured on the queue or campaign.
+ */
+export async function handler(event: AniLookupEvent): Promise<AniLookupResult> {
+  const contactData = event.Details?.ContactData;
+  const contactId = contactData?.ContactId;
   const log = new Logger({ handler: HANDLER, request_id: contactId });
   const started = Date.now();
   log.info("ani-lookup invoked");
 
   const prospectPhone =
-    readAttribute(event, "prospect_phone") ??
-    event.Details.ContactData.CustomerEndpoint?.Address ??
-    "";
+    readAttribute(event, "prospect_phone") ?? contactData?.CustomerEndpoint?.Address ?? "";
   const prospectZip = readAttribute(event, "prospect_zip");
 
   if (!prospectPhone) {
-    log.error("no prospect phone number available on contact");
+    log.error("no prospect phone number available on the invoke");
     emitMetric("MalformedResponse", 1, "Count", DIMENSIONS);
-    return { outbound_ani: "", status: "fallback" };
+    return fallback();
   }
 
-  const instanceId = instanceIdFromArn(event.Details.ContactData.InstanceARN);
+  const instanceId = resolveInstanceId(contactData?.InstanceARN);
   if (!instanceId) {
-    log.warning("no Connect instance id on contact; using API key default campaign");
+    log.warning("no Connect instance id available; using API key default campaign");
   }
   const dialerCampaign = instanceId ? outboundCampaignId(instanceId) : undefined;
 
@@ -70,21 +116,25 @@ export async function handler(event: ConnectContactFlowEvent): Promise<AniLookup
 
     if (result.success && result.ani) {
       emitMetric("AniAssignedSuccess", 1, "Count", DIMENSIONS);
-      if (instanceId) {
-        await persistAssignedAni(instanceId, event, result.ani, log);
+      const outboundAniArn = instanceId
+        ? await resolvePhoneNumberArn(instanceId, result.ani, log)
+        : "";
+      const initialContactId = contactData?.InitialContactId ?? contactId;
+      if (instanceId && initialContactId) {
+        await persistAssignedAni(instanceId, initialContactId, result.ani, log);
       }
       // Logged after the attribute write so elapsed_ms covers everything the
       // flow waits for, which is what the duration alarm measures.
       log.info("ani assigned", { elapsed_ms: Date.now() - started });
-      return { outbound_ani: result.ani, status: "assigned" };
+      return { outbound_ani: result.ani, outbound_ani_arn: outboundAniArn, status: "assigned" };
     }
 
     log.warning("no ani assigned by outboundiq", { message: result.message });
     emitMetric("NoAniAvailable", 1, "Count", DIMENSIONS);
-    return { outbound_ani: "", status: "fallback" };
+    return fallback();
   } catch (error) {
     recordFailure(error, log);
-    return { outbound_ani: "", status: "fallback" };
+    return fallback();
   }
 }
 
@@ -94,24 +144,22 @@ export async function handler(event: ConnectContactFlowEvent): Promise<AniLookup
  * numbers, and the contact's `SystemEndpoint` is only the queue's configured
  * caller ID, which this flow overrides per contact.
  *
+ * Only called when there is a contact to write to. A campaign flow chooses the
+ * number before the dial exists, so there is nothing to attach the attribute
+ * to and post-call reports that dial from its `SystemEndpoint` instead.
+ *
  * Best-effort by design: this handler runs inside Connect's 8s flow-invoke
  * limit, so a slow or failing write must cost the call nothing. Losing the
  * attribute costs post-call one fallback, not a dropped dial.
  */
 async function persistAssignedAni(
   instanceId: string,
-  event: ConnectContactFlowEvent,
+  initialContactId: string,
   ani: string,
   log: Logger,
 ): Promise<void> {
-  const contactData = event.Details.ContactData;
   try {
-    await recordAssignedAni(
-      instanceId,
-      contactData.InitialContactId ?? contactData.ContactId,
-      ani,
-      "assigned",
-    );
+    await recordAssignedAni(instanceId, initialContactId, ani, "assigned");
   } catch (error) {
     emitMetric("AttributeWriteFailed", 1, "Count", DIMENSIONS);
     log.warning("could not record assigned ani on the contact", {

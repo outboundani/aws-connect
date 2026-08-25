@@ -1,8 +1,13 @@
 import type { ConnectContactFlowEvent } from "aws-lambda";
 import { mockClient } from "aws-sdk-client-mock";
-import { ConnectClient, UpdateContactAttributesCommand } from "@aws-sdk/client-connect";
-import { handler } from "../src/handlers/ani-lookup/handler";
+import {
+  ConnectClient,
+  ListPhoneNumbersV2Command,
+  UpdateContactAttributesCommand,
+} from "@aws-sdk/client-connect";
+import { handler, type AniLookupEvent } from "../src/handlers/ani-lookup/handler";
 import * as client from "../src/common/outboundiqClient";
+import { resetPhoneNumberArnCache } from "../src/common/connectPhoneNumbers";
 import { ApiTimeoutError } from "../src/common/errors";
 
 jest.mock("../src/common/outboundiqClient");
@@ -11,7 +16,12 @@ const connectMock = mockClient(ConnectClient);
 
 beforeEach(() => {
   connectMock.reset();
+  resetPhoneNumberArnCache();
+  delete process.env.CONNECT_INSTANCE_ID;
   connectMock.on(UpdateContactAttributesCommand).resolves({});
+  // Default: the ANI is not claimed on the instance, so no ARN comes back. The
+  // ARN tests below claim it explicitly.
+  connectMock.on(ListPhoneNumbersV2Command).resolves({ ListPhoneNumbersSummaryList: [] });
 });
 
 function makeEvent(
@@ -51,7 +61,11 @@ describe("ani-lookup handler", () => {
       makeEvent({ prospect_phone: "5559876543", prospect_zip: "90210" }),
     );
 
-    expect(result).toEqual({ outbound_ani: "+12345678901", status: "assigned" });
+    expect(result).toEqual({
+      outbound_ani: "+12345678901",
+      outbound_ani_arn: "",
+      status: "assigned",
+    });
     expect(mockedClient.assignAni).toHaveBeenCalledWith(
       expect.objectContaining({
         prospectPhone: "5559876543",
@@ -105,7 +119,7 @@ describe("ani-lookup handler", () => {
 
     const result = await handler(makeEvent({ prospect_phone: "5559876543" }));
 
-    expect(result).toEqual({ outbound_ani: "", status: "fallback" });
+    expect(result).toEqual({ outbound_ani: "", outbound_ani_arn: "", status: "fallback" });
   });
 
   it("returns fallback status on API timeout (so the flow uses the queue's caller ID)", async () => {
@@ -113,13 +127,13 @@ describe("ani-lookup handler", () => {
 
     const result = await handler(makeEvent({ prospect_phone: "5559876543" }));
 
-    expect(result).toEqual({ outbound_ani: "", status: "fallback" });
+    expect(result).toEqual({ outbound_ani: "", outbound_ani_arn: "", status: "fallback" });
   });
 
   it("returns fallback status when no prospect phone is available", async () => {
     const result = await handler(makeEvent());
 
-    expect(result).toEqual({ outbound_ani: "", status: "fallback" });
+    expect(result).toEqual({ outbound_ani: "", outbound_ani_arn: "", status: "fallback" });
     expect(mockedClient.assignAni).not.toHaveBeenCalled();
   });
 });
@@ -153,7 +167,11 @@ describe("ani-lookup assigned-ANI recording", () => {
 
     const result = await handler(makeEvent({ prospect_phone: "5559876543" }));
 
-    expect(result).toEqual({ outbound_ani: "+12345678901", status: "assigned" });
+    expect(result).toEqual({
+      outbound_ani: "+12345678901",
+      outbound_ani_arn: "",
+      status: "assigned",
+    });
   });
 
   it("skips recording when the instance id cannot be derived from the ARN", async () => {
@@ -162,5 +180,128 @@ describe("ani-lookup assigned-ANI recording", () => {
     await handler(makeEvent({ prospect_phone: "5559876543" }, {}, undefined, null));
 
     expect(connectMock.commandCalls(UpdateContactAttributesCommand)).toHaveLength(0);
+  });
+});
+
+const CLAIMED_ARN =
+  "arn:aws:connect:us-east-1:111111111111:phone-number/9f6a1b2c-0000-4000-8000-000000000001";
+
+function claim(phoneNumber: string, arn = CLAIMED_ARN): void {
+  connectMock.on(ListPhoneNumbersV2Command).resolves({
+    ListPhoneNumbersSummaryList: [{ PhoneNumber: phoneNumber, PhoneNumberArn: arn }],
+  });
+}
+
+describe("ani-lookup phone-number ARN", () => {
+  it("resolves the assigned ANI to the ARN it is claimed under", async () => {
+    mockedClient.assignAni.mockResolvedValue({ success: true, ani: "+12345678901" });
+    claim("+12345678901");
+
+    const result = await handler(makeEvent({ prospect_phone: "5559876543" }));
+
+    expect(result.outbound_ani_arn).toBe(CLAIMED_ARN);
+    expect(connectMock.commandCalls(ListPhoneNumbersV2Command)[0].args[0].input).toEqual(
+      expect.objectContaining({ InstanceId: "abc", PhoneNumberPrefix: "+12345678901" }),
+    );
+  });
+
+  it("ignores prefix matches that are not the assigned number", async () => {
+    mockedClient.assignAni.mockResolvedValue({ success: true, ani: "+1234567890" });
+    claim("+12345678901");
+
+    const result = await handler(makeEvent({ prospect_phone: "5559876543" }));
+
+    expect(result).toEqual({
+      outbound_ani: "+1234567890",
+      outbound_ani_arn: "",
+      status: "assigned",
+    });
+  });
+
+  it("resolves each number once per execution environment", async () => {
+    mockedClient.assignAni.mockResolvedValue({ success: true, ani: "+12345678901" });
+    claim("+12345678901");
+
+    await handler(makeEvent({ prospect_phone: "5559876543" }));
+    await handler(makeEvent({ prospect_phone: "5551112222" }));
+
+    expect(connectMock.commandCalls(ListPhoneNumbersV2Command)).toHaveLength(1);
+  });
+
+  it("does not call Connect with a number too long to be a valid prefix", async () => {
+    mockedClient.assignAni.mockResolvedValue({ success: true, ani: "+123456789012" });
+
+    const result = await handler(makeEvent({ prospect_phone: "5559876543" }));
+
+    expect(result.outbound_ani_arn).toBe("");
+    expect(connectMock.commandCalls(ListPhoneNumbersV2Command)).toHaveLength(0);
+  });
+
+  it("still returns the ANI when the ARN lookup fails", async () => {
+    mockedClient.assignAni.mockResolvedValue({ success: true, ani: "+12345678901" });
+    connectMock.on(ListPhoneNumbersV2Command).rejects(new Error("ThrottlingException"));
+
+    const result = await handler(makeEvent({ prospect_phone: "5559876543" }));
+
+    expect(result).toEqual({
+      outbound_ani: "+12345678901",
+      outbound_ani_arn: "",
+      status: "assigned",
+    });
+  });
+});
+
+/** A campaign flow invoke: parameters only, with no contact to read from. */
+function makeCampaignEvent(parameters: Record<string, string>): AniLookupEvent {
+  return { Details: { Parameters: parameters } };
+}
+
+describe("ani-lookup campaign flow invokes", () => {
+  it("takes the instance id from the environment when there is no contact", async () => {
+    process.env.CONNECT_INSTANCE_ID = "env-inst";
+    mockedClient.assignAni.mockResolvedValue({ success: true, ani: "+12345678901" });
+    claim("+12345678901");
+
+    const result = await handler(makeCampaignEvent({ prospect_phone: "5559876543" }));
+
+    expect(result.outbound_ani_arn).toBe(CLAIMED_ARN);
+    expect(mockedClient.assignAni).toHaveBeenCalledWith(
+      expect.objectContaining({ prospectPhone: "5559876543", dialerCampaign: "env-inst-outbound" }),
+    );
+    expect(connectMock.commandCalls(ListPhoneNumbersV2Command)[0].args[0].input).toEqual(
+      expect.objectContaining({ InstanceId: "env-inst" }),
+    );
+  });
+
+  it("does not try to record the ANI when there is no contact to record it on", async () => {
+    process.env.CONNECT_INSTANCE_ID = "env-inst";
+    mockedClient.assignAni.mockResolvedValue({ success: true, ani: "+12345678901" });
+
+    await handler(makeCampaignEvent({ prospect_phone: "5559876543" }));
+
+    expect(connectMock.commandCalls(UpdateContactAttributesCommand)).toHaveLength(0);
+  });
+
+  it("prefers the contact's instance ARN over the environment fallback", async () => {
+    process.env.CONNECT_INSTANCE_ID = "env-inst";
+    mockedClient.assignAni.mockResolvedValue({ success: true, ani: "111" });
+
+    await handler(makeEvent({ prospect_phone: "5559876543" }));
+
+    expect(mockedClient.assignAni).toHaveBeenCalledWith(
+      expect.objectContaining({ dialerCampaign: "abc-outbound" }),
+    );
+  });
+
+  it("skips the ARN lookup when no instance id is available at all", async () => {
+    mockedClient.assignAni.mockResolvedValue({ success: true, ani: "+12345678901" });
+
+    const result = await handler(makeCampaignEvent({ prospect_phone: "5559876543" }));
+
+    expect(result.outbound_ani_arn).toBe("");
+    expect(connectMock.commandCalls(ListPhoneNumbersV2Command)).toHaveLength(0);
+    expect(mockedClient.assignAni).toHaveBeenCalledWith(
+      expect.objectContaining({ dialerCampaign: undefined }),
+    );
   });
 });

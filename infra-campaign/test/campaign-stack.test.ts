@@ -29,12 +29,16 @@ describe("CampaignStack", () => {
     });
   });
 
-  it("creates the whisper and campaign contact flows", () => {
-    template.resourceCountIs("AWS::Connect::ContactFlow", 2);
+  it("creates the whisper, campaign contact and campaign dial flows", () => {
+    template.resourceCountIs("AWS::Connect::ContactFlow", 3);
     template.hasResourceProperties("AWS::Connect::ContactFlow", { Type: "OUTBOUND_WHISPER" });
     template.hasResourceProperties("AWS::Connect::ContactFlow", {
       Type: "CONTACT_FLOW",
       Name: "dev-connect-poc-campaign-contact-flow",
+    });
+    template.hasResourceProperties("AWS::Connect::ContactFlow", {
+      Type: "CAMPAIGN",
+      Name: "dev-connect-poc-campaign-dial-flow",
     });
   });
 
@@ -96,6 +100,65 @@ describe("CampaignStack", () => {
   it("exports the whisper flow ARN to SSM", () => {
     template.hasResourceProperties("AWS::SSM::Parameter", {
       Name: "/dev/connect-poc/campaign/whisper-flow-arn",
+    });
+  });
+
+  describe("campaign dial flow", () => {
+    /** The template's single CAMPAIGN-type flow, content stringified. */
+    function dialFlow(): { logicalId: string; content: string } {
+      const entries = Object.entries(template.findResources("AWS::Connect::ContactFlow")).filter(
+        ([, r]) => r.Properties.Type === "CAMPAIGN",
+      );
+      expect(entries).toHaveLength(1);
+      return {
+        logicalId: entries[0][0],
+        content: JSON.stringify(entries[0][1].Properties.Content),
+      };
+    }
+
+    it("invokes the ANI Lambda and then dials", () => {
+      const { content } = dialFlow();
+      expect(content).toContain("InvokeLambda");
+      expect(content).toContain("PutDialRequest");
+      expect(content).toContain("EndFlowExecution");
+    });
+
+    it("sets the dial's source endpoint to the resolved phone-number ARN", () => {
+      const { content } = dialFlow();
+      // The ARN form, not the E.164 the whisper flow uses: SourceEndpoint takes
+      // CONNECT_PHONENUMBER_ARN.
+      expect(content).toContain("CONNECT_PHONENUMBER_ARN");
+      expect(content).toContain("$.LambdaInvocation.ResultData.outbound_ani_arn");
+    });
+
+    it("falls through to the dial when the Lambda errors", () => {
+      // A lookup failure must still place the call, on the campaign's own
+      // number, rather than abandoning the prospect.
+      const { content } = dialFlow();
+      expect(content).toContain("NoMatchingError");
+      expect(content).not.toContain("DisconnectParticipant");
+    });
+
+    it("publishes a version of the dial flow, which is what a campaign can bind", () => {
+      const versions = Object.values(template.findResources("AWS::Connect::ContactFlowVersion"));
+      expect(versions).toHaveLength(1);
+      // ContactFlowId is validated as a full contact-flow ARN.
+      expect(JSON.stringify(versions[0].Properties.ContactFlowId)).toContain(dialFlow().logicalId);
+    });
+
+    it("exports the versioned dial flow ARN to SSM", () => {
+      template.hasResourceProperties("AWS::SSM::Parameter", {
+        Name: "/dev/connect-poc/campaign/dial-flow-version-arn",
+      });
+    });
+
+    it("leaves the agentless campaign unbound to it", () => {
+      // Campaigns are created by hand in the console, so nothing in this stack
+      // consumes the flow; the agentless campaign keeps dialing as it did.
+      const campaign = Object.values(
+        template.findResources("AWS::ConnectCampaignsV2::Campaign"),
+      )[0];
+      expect(JSON.stringify(campaign.Properties)).not.toContain("ConnectCampaignFlowArn");
     });
   });
 

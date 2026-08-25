@@ -111,6 +111,15 @@ The practical consequence is worth stating plainly: ANI optimization is the
 product, so on the agentless campaign path the integration reports dials
 accurately but does not optimize them.
 
+Both reasons are specific to an *agentless* campaign with no campaign flow,
+which is the only campaign this POC built and measured. A `CAMPAIGN` flow, the
+third type described below, does run before placement and its `PutDialRequest`
+block takes a `SourceEndpoint` per dial, which would defeat both. `infra-campaign`
+now deploys such a flow to test exactly that, deliberately attached to nothing:
+no dial has been placed through it, so it neither confirms nor overturns the
+finding above. See [campaign dial
+flow](../infra-campaign/README.md#campaign-dial-flow-unverified).
+
 ## Alternative hook points evaluated
 
 The SOW names three alternatives to assess if the primary approach did not

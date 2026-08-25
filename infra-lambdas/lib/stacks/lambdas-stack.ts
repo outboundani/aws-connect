@@ -88,8 +88,9 @@ export class LambdasStack extends Stack {
     });
 
     // Connect instance id (published by infra-connect), resolved at deploy time.
-    // Both campaign handlers derive it from the ARN on their event at runtime;
-    // this is only needed to scope their IAM to this instance's contacts.
+    // Both campaign handlers derive it from the ARN on their event at runtime, so
+    // this scopes their IAM to this instance's contacts; ani-lookup also takes it
+    // as an env var for invokes that arrive with no contact at all.
     const connectInstanceId = ssm.StringParameter.valueForStringParameter(
       this,
       ssmParamPath(config, "connect/instance-id"),
@@ -117,6 +118,9 @@ export class LambdasStack extends Stack {
       environment: {
         SSM_PARAM_PREFIX: prefix,
         OUTBOUNDIQ_API_KEY_SECRET_ID: apiKeySecret.secretArn,
+        // Fallback for invokes that carry no contact to read the instance ARN
+        // from, i.e. a campaign flow choosing the number before the dial exists.
+        CONNECT_INSTANCE_ID: connectInstanceId,
       },
     });
     apiKeySecret.grantRead(aniLookup.function);
@@ -125,6 +129,16 @@ export class LambdasStack extends Stack {
     // actually presented (the contact's SystemEndpoint is only the queue's
     // configured caller ID, which the whisper flow overrides per contact).
     aniLookup.function.addToRolePolicy(contactResourcePolicy(["connect:UpdateContactAttributes"]));
+    // Resolves the assigned ANI to the phone-number ARN a campaign flow's dial
+    // request needs. Scoped as number-import's grant is, and for the same
+    // reason: the action authorizes against a phone-number resource rather than
+    // the instance ARN.
+    aniLookup.function.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ["connect:ListPhoneNumbersV2"],
+        resources: [this.formatArn({ service: "connect", resource: "*" })],
+      }),
+    );
 
     // --- Post-call Lambda (EventBridge Connect contact events -> SQS) ---
     const postCallFn = new CampaignLambda(this, "PostCallFn", {

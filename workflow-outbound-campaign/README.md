@@ -6,7 +6,7 @@ TypeScript (Node.js 24) Lambda runtime for the OutboundIQ x Amazon Connect outbo
 
 | Handler | Trigger | Purpose |
 |---------|---------|---------|
-| `src/handlers/ani-lookup` | Amazon Connect flow invoke (whisper flow) | Reads `prospect_phone`/`prospect_zip` from the contact, calls OutboundIQ `POST /assignment` (`real_time: true`, `e164: true`), returns `{ outbound_ani, status }`. On any API failure it returns an empty `outbound_ani` with `status: "fallback"`, which makes Connect place the call with the queue's configured caller ID. Also records the assigned ANI on the contact (see [Dial attribution](#dial-attribution)). |
+| `src/handlers/ani-lookup` | Amazon Connect flow invoke (whisper flow, or a campaign flow) | Reads `prospect_phone`/`prospect_zip` from the invoke's parameters or the contact, calls OutboundIQ `POST /assignment` (`real_time: true`, `e164: true`), returns `{ outbound_ani, outbound_ani_arn, status }`. On any API failure it returns empty values with `status: "fallback"`, which makes Connect place the call with the number configured on the queue or campaign. Also records the assigned ANI on the contact (see [Dial attribution](#dial-attribution)). |
 | `src/handlers/post-call` | EventBridge — Amazon Connect Contact Event (`DISCONNECTED`) | Enriches the contact via the Connect API, maps it to the OutboundIQ Dials schema, and enqueues it on the post-call SQS queue. |
 | `src/handlers/reporting` | SQS (post-call queue) | Posts queued dial records to OutboundIQ `POST /dials`, with partial-batch-failure reporting so only failures are retried (and eventually DLQ'd). |
 
@@ -19,6 +19,8 @@ TypeScript (Node.js 24) Lambda runtime for the OutboundIQ x Amazon Connect outbo
 | `to_number` | `CustomerEndpoint` on the contact (`DescribeContact`). Contact events carry no phone numbers. |
 | `from_number` | The `outbound_ani` contact attribute recorded by `ani-lookup`, falling back to the contact's `SystemEndpoint`. |
 | `campaign_id` | Derived as `<instance-id>-outbound`, matching the campaign `number-import` creates and `ani-lookup` assigns against. |
+
+The whisper flow uses `outbound_ani` directly; `outbound_ani_arn` is the same number as a phone-number ARN, the only form a campaign flow's `PutDialRequest` accepts. It costs one cached `ListPhoneNumbersV2` call per number per execution environment and is empty whenever the number is not claimed on the instance, which the campaign flow reads as "dial on the configured number". A campaign flow invoke also carries no contact — it runs before the dial exists — so the handler takes the instance id from `CONNECT_INSTANCE_ID` and skips the attribute write on that path.
 
 `from_number` prefers the recorded attribute because `SystemEndpoint` is only the **queue's configured outbound caller ID**, while the whisper flow sets caller ID per contact from the ANI OutboundIQ assigned. Whenever the number comes from anywhere else the handler emits `FromNumberFallback` and logs it, so an approximate number is never reported silently. The write in `ani-lookup` is best-effort and bounded well under Connect's 8s flow-invoke limit: if it fails the call still completes with the assigned ANI, and post-call simply falls back.
 

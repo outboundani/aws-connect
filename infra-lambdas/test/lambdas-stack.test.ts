@@ -90,6 +90,27 @@ describe("LambdasStack", () => {
     });
   });
 
+  it("lets ani-lookup resolve an assigned ANI to its phone-number ARN", () => {
+    // Single action, so CDK renders Action as a string rather than a list --
+    // which is also what keeps this distinct from number-import's grant.
+    template.hasResourceProperties("AWS::IAM::Policy", {
+      PolicyDocument: {
+        Statement: Match.arrayWith([
+          Match.objectLike({ Action: "connect:ListPhoneNumbersV2", Effect: "Allow" }),
+        ]),
+      },
+    });
+  });
+
+  it("configures ani-lookup with the Connect instance id, for invokes with no contact", () => {
+    template.hasResourceProperties("AWS::Lambda::Function", {
+      FunctionName: "dev-connect-poc-workflow-ani-lookup",
+      Environment: {
+        Variables: Match.objectLike({ CONNECT_INSTANCE_ID: Match.anyValue() }),
+      },
+    });
+  });
+
   it("grants the campaign handlers contact-scoped Connect access for dial attribution", () => {
     for (const actions of [
       ["connect:DescribeContact", "connect:GetContactAttributes"],
