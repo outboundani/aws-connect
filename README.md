@@ -46,7 +46,8 @@ differently once built, both documented in
 | [Orchestrated Dialing](docs/orchestrated-dialing.md) | Design (not built) for per-contact ANI on agentless dials via `StartOutboundVoiceContact` |
 | [Post-Call Architecture](docs/post-call-architecture.md) | Disposition reporting: event source rationale, field mapping, retries, scaling |
 | [Phone Number Import Mapping](docs/phone-import-mapping.md) | Field-level mapping from Connect phone inventory to OutboundIQ |
-| [Integration Test Plan](docs/integration-test-plan.md) | Call matrix, error scenarios, latency method, pass/fail criteria |
+| [Integration Test Plan](docs/integration-test-plan.md) | Call matrix, error scenarios, latency method, pass/fail criteria, results |
+| [Exported Flows](docs/exported-flow/) | Console-exported contact flow JSON, and how it compares to the CDK builders |
 | [Production Roadmap](docs/production-roadmap.md) | What production would require, and the follow-on Marketplace sequencing |
 | [Handoff Package](docs/handoff.md) | Deliverable index, access inventory, open items |
 

@@ -1,0 +1,112 @@
+{
+  "Version": "2019-10-30",
+  "StartAction": "00000000-0000-4000-8000-000000000001",
+  "Metadata": {
+    "entryPointPosition": {
+      "x": 40,
+      "y": 40
+    },
+    "ActionMetadata": {
+      "00000000-0000-4000-8000-000000000001": {
+        "position": {
+          "x": 0,
+          "y": 0
+        }
+      },
+      "00000000-0000-4000-8000-000000000002": {
+        "position": {
+          "x": 0,
+          "y": 0
+        },
+        "parameters": {
+          "LambdaFunctionARN": {
+            "displayName": "arn:aws:lambda:us-east-1:<account-id>:function:dev-connect-poc-workflow-ani-lookup"
+          }
+        },
+        "dynamicMetadata": {}
+      },
+      "00000000-0000-4000-8000-000000000003": {
+        "position": {
+          "x": 0,
+          "y": 0
+        },
+        "parameters": {
+          "CallerId": {
+            "Number": {
+              "inputOption": "claimed"
+            }
+          }
+        },
+        "setOptionalCallerId": true,
+        "callerIdSource": "claimed",
+        "claimedPhoneNumber": {
+          "text": "$.External.outbound_ani"
+        },
+        "useDynamicConnectionTimeout": false
+      },
+      "00000000-0000-4000-8000-000000000004": {
+        "position": {
+          "x": 0,
+          "y": 0
+        }
+      }
+    },
+    "Annotations": [],
+    "name": "dev-connect-poc-whisper-flow",
+    "description": "Sets the outbound caller ID to the ANI OutboundIQ assigns.",
+    "type": "outboundWhisper",
+    "status": "PUBLISHED",
+    "hash": {}
+  },
+  "Actions": [
+    {
+      "Parameters": {
+        "FlowLoggingBehavior": "Enabled"
+      },
+      "Identifier": "00000000-0000-4000-8000-000000000001",
+      "Type": "UpdateFlowLoggingBehavior",
+      "Transitions": {
+        "NextAction": "00000000-0000-4000-8000-000000000002"
+      }
+    },
+    {
+      "Parameters": {
+        "LambdaFunctionARN": "arn:aws:lambda:us-east-1:<account-id>:function:dev-connect-poc-workflow-ani-lookup",
+        "InvocationTimeLimitSeconds": "8",
+        "InvocationType": "SYNCHRONOUS",
+        "ResponseValidation": {
+          "ResponseType": "STRING_MAP"
+        }
+      },
+      "Identifier": "00000000-0000-4000-8000-000000000002",
+      "Type": "InvokeLambdaFunction",
+      "Transitions": {
+        "NextAction": "00000000-0000-4000-8000-000000000003",
+        "Errors": [
+          {
+            "NextAction": "00000000-0000-4000-8000-000000000003",
+            "ErrorType": "NoMatchingError"
+          }
+        ]
+      }
+    },
+    {
+      "Parameters": {
+        "CallerId": {
+          "Number": "$.External.outbound_ani"
+        }
+      },
+      "Identifier": "00000000-0000-4000-8000-000000000003",
+      "Type": "CompleteOutboundCall",
+      "Transitions": {
+        "NextAction": "00000000-0000-4000-8000-000000000004"
+      }
+    },
+    {
+      "Parameters": {},
+      "Identifier": "00000000-0000-4000-8000-000000000004",
+      "Type": "EndFlowExecution",
+      "Transitions": {}
+    }
+  ]
+}

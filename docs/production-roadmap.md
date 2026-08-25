@@ -149,7 +149,7 @@ which is the constraint driving the move to `StartOutboundVoiceContact`.
 
 | ID | Work item | Depends on | Estimate |
 |----|-----------|-----------|----------|
-| P2.1 | Export and commit the contact flow JSON; validate generated flow language against a fresh console export | — | |
+| P2.1 | Export and commit the campaign and campaign-dial flow JSON, and validate their generated flow language against fresh console exports — **the whisper flow is done** ([export](exported-flow/dev-connect-poc-whisper-flow.json)) | — | |
 | P2.2 | Add explicit per-error branches in the flow if the customer requires them visible in the designer | P2.1 | |
 | P2.3 | Extend E.164 parsing beyond `+1` and `+44` to the regions OutboundIQ sells into | — | |
 | P2.4 | Add reconciliation and delete to the inventory import | — | |
@@ -168,7 +168,7 @@ which is the constraint driving the move to `StartOutboundVoiceContact`.
 | P3.3 | Define the customer onboarding sequence, replacing today's manual steps | P3.1 | |
 | P3.4 | Decide how the customer's OutboundIQ API key is delivered into their account | P3.1 | |
 | P3.5 | Confirm campaign-id derivation is collision-free across tenants | — | |
-| P3.6 | Package as a distributable template (see the follow-on MVP below) | P3.1, P3.3 | |
+| P3.6 | Package as a versioned, parameterised distributable template with a documented upgrade path (see [Deployment approach](#deployment-approach)) | P3.1, P3.3 | |
 
 ### Phase 4 — Operate it
 
