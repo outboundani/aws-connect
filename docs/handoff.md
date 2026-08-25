@@ -85,29 +85,31 @@ Known and accepted as of handoff. Grouped by what a reader would do about them.
 
 ### Things to confirm before relying on them
 
-9. **Upsert conflict detection is lenient.** Any 4xx on a `POST` to a
+4. **Upsert conflict detection is lenient.** Any 4xx on a `POST` to a
    `/custom/*` endpoint triggers a `PUT` retry, which needs confirming against
    the live API.
-10. **Flow language is modeled on console exports.** Validate the generated flow
-    JSON against a fresh console export before any production deploy.
-11. **The Campaigns V2 limitation should be confirmed with AWS.** It is the one
-    finding that rests on a service limitation rather than observed behaviour.
+5. **Flow language is modeled on console exports.** The whisper flow is now
+   validated against a real one ([export](exported-flow/dev-connect-poc-whisper-flow.json));
+   do the same for the campaign and campaign-dial flows before any production
+   deploy.
+6. **The Campaigns V2 limitation should be confirmed with AWS.** It is the one
+   finding that rests on a service limitation rather than observed behaviour.
 
 ### Operational and scaling gaps
 
-12. **No reconciliation or delete.** The nightly `number-import` only creates and
-    updates, so a number released in Connect stays in OutboundIQ, and any edit
-    made in the OutboundIQ UI to an imported campaign, disposition or ANI is
-    overwritten the following night. Connect is the effective source of truth for
-    every field the import writes.
-13. **Only `+1` and `+44` numbers are parsed**; others are skipped and counted.
-14. **A slow OutboundIQ API can exhaust the reporting Lambda.** Ten records at
-    up to 3s each equals the 30s timeout.
-15. **Contact-event delivery is best effort with no reconciliation backstop.**
-16. **Only the `dev` environment exists**, and its account and region resolve
+7. **No reconciliation or delete.** The nightly `number-import` only creates and
+   updates, so a number released in Connect stays in OutboundIQ, and any edit
+   made in the OutboundIQ UI to an imported campaign, disposition or ANI is
+   overwritten the following night. Connect is the effective source of truth for
+   every field the import writes.
+8. **Only `+1` and `+44` numbers are parsed**; others are skipped and counted.
+9. **A slow OutboundIQ API can exhaust the reporting Lambda.** Ten records at
+   up to 3s each equals the 30s timeout.
+10. **Contact-event delivery is best effort with no reconciliation backstop.**
+11. **Only the `dev` environment exists**, and its account and region resolve
     from whoever deploys.
-17. **No CloudWatch dashboard** — alarms only.
-18. **Placeholders must be replaced after deploy**: the `CHANGE_ME` API key and
+12. **No CloudWatch dashboard** — alarms only.
+13. **Placeholders must be replaced after deploy**: the `CHANGE_ME` API key and
     the `TBD` source phone number. Redeploying `infra-connect` resets the phone
     number to `TBD`. Until the API key is replaced, the nightly `number-import`
     fails and alarms every night.
