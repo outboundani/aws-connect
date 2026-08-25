@@ -51,6 +51,8 @@ A `CAMPAIGN` flow is the one place on the campaign path that runs *before* a dia
 
 Treat it as a hypothesis under test, not a working feature. **No dial has been placed through it.** The agentless campaign this stack creates is untouched and still behaves exactly as described above. Three things in the flow's JSON are inferred rather than confirmed, and the file lists them: the `InvokeLambda` parameter names, whether `PutDialRequest` also demands `dialCriteriaRules` (which names a Customer Profiles segment this project does not have), and whether `SourceEndpoint` would accept E.164 and make the ARN lookup pointless. A wrong guess fails the deploy with `InvalidContactFlowException` on the flow resource.
 
+It also has a gap that attaching it would not fix: it never passes the prospect's number to `ani-lookup`, and a campaign fed by `PutOutboundRequestBatch` has no profile to read one from. [Managed Campaign ANI](../docs/managed-campaign-ani.md) designs the route that closes it — a `MANAGED` campaign sourced from a Customer Profiles segment — and [`campaign-dial-flow-managed.ts`](lib/flows/campaign-dial-flow-managed.ts) builds the flow for it. That builder is wired into nothing and creates no resource; it is unit-tested code for a design, not a deployed flow.
+
 ### Attaching it to a campaign
 
 Campaigns are created by hand in the Connect console, so the association is a manual step. `connectCampaignFlowArn` takes a **versioned** flow ARN, which is why the stack publishes a version:

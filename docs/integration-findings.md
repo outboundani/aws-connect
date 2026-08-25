@@ -120,6 +120,14 @@ no dial has been placed through it, so it neither confirms nor overturns the
 finding above. See [campaign dial
 flow](../infra-campaign/README.md#campaign-dial-flow-unverified).
 
+Attaching that flow to the campaign this stack deploys would not be enough on
+its own. The flow has no prospect number to look an ANI up against, because a
+campaign fed by `PutOutboundRequestBatch` has no Customer Profiles profile to
+read one from. [Managed Campaign ANI](managed-campaign-ani.md) designs the route
+that would — a `MANAGED` campaign drawing recipients from a segment — and is
+equally untested. It is recorded there as a design, with its unverified fields
+enumerated, rather than folded into this verdict.
+
 ## Alternative hook points evaluated
 
 The SOW names three alternatives to assess if the primary approach did not
