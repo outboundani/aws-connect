@@ -725,7 +725,7 @@ compliance controls above.
 | Capability | Connect Campaigns | Orchestrated dialing |
 |-----------|-------------------|----------------------|
 | Per-contact ANI | No — fixed at campaign creation | **Yes** |
-| Answering-machine detection | Yes | Yes, via `AnswerMachineDetectionConfig` |
+| Answering-machine detection | Supported by the service, but **off in the POC campaign** (`enableAnswerMachineDetection: false`) | Yes, via `AnswerMachineDetectionConfig` |
 | Pacing | Managed | Must be built |
 | Attempt scheduling and retry | Managed | Must be built |
 | Calling windows and time zones | Managed | Must be built |

@@ -11,8 +11,8 @@ Manual](operators-manual.md).
 
 ## Environment and naming
 
-One environment exists: `dev`, defined in each app's
-`lib/config/environments.ts`.
+One environment exists: `dev`, defined in `lib/config/environments.ts` in each of
+the four runtime apps (`infra-cicd` uses `lib/config/settings.ts` instead).
 
 | Setting | Value | Notes |
 |---------|-------|-------|
@@ -21,9 +21,12 @@ One environment exists: `dev`, defined in each app's
 | Resource prefix | `dev-connect-poc` | Applied by `resourceName()` to every named resource. |
 | Account | From credentials | `CDK_DEFAULT_ACCOUNT`; not pinned in code. |
 | Region | `us-east-1` unless overridden | `CDK_DEFAULT_REGION` falls back to `us-east-1`. |
-| Log retention | 7 days | Dev-shaped. |
-| Lambda memory | 256 MB | |
-| X-Ray tracing | Enabled | |
+| Log retention | 7 days | Applies to the Lambda log groups in `infra-lambdas`. `infra-connect` declares the same value but creates no log groups, so it has no effect there. |
+| Lambda memory | 256 MB | `infra-lambdas` only, and the default for all four functions — none overrides it. |
+| X-Ray tracing | Enabled | `infra-lambdas` only. |
+
+The last three rows are Lambda settings, not global ones: the Connect and campaign
+stacks create no Lambdas or log groups of their own.
 
 Because the account and region resolve from whoever runs the deploy, the
 environment is defined by the credentials in use rather than by the code. That is
@@ -97,7 +100,7 @@ is built in TypeScript by
 |----------|------|------|
 | `dev-connect-poc-whisper-flow` | `OUTBOUND_WHISPER` | Invokes the ANI Lambda and sets outbound caller ID from the result. Linked as the queue's outbound caller flow by the `UpdateQueueOutboundCallerConfig` custom resource, which also sets the queue's caller ID number from `connect/source-phone-number`. |
 | `dev-connect-poc-campaign-contact-flow` | `CONTACT_FLOW` | Runs after the customer answers a campaign dial. A no-op that enables logging and disconnects. |
-| `dev-connect-poc-campaign` | `ConnectCampaignsV2` | Agentless telephony campaign, capacity 1, referencing the queue, the campaign contact flow and the source phone number. Tagged `owner=<instance ARN>`, which is what allows the Connect admin website to read it. **Created only when a real source number is set.** |
+| `dev-connect-poc-campaign` | `ConnectCampaignsV2` | Agentless telephony campaign, capacity 1, referencing the queue, the campaign contact flow and the source phone number. Answering-machine detection is **disabled**. Tagged `owner=<instance ARN>`, which is what allows the Connect admin website to read it. **Created only when a real source number is set.** |
 | `dev-connect-poc-contact-list` | S3 bucket | KMS-managed encryption, HTTPS enforced, versioned, all public access blocked. Destroyed with the stack in dev. Holds an illustrative `contacts/sample-contacts.csv`. |
 
 The campaign's flow is `CONTACT_FLOW`, Connect's inbound type, because that is
@@ -116,9 +119,13 @@ used the other:
   flow above is attached to the queue rather than to the campaign.
 
 Two resources authorize the flow-to-Lambda call, and both are required: a
-`lambda:Permission` letting `connect.amazonaws.com` invoke the function, and a
-`CfnIntegrationAssociation` making the function available to the instance. With
-the permission alone, `InvokeLambdaFunction` fails at runtime.
+`lambda:Permission` letting `connect.amazonaws.com` invoke the function, and an
+`AWS::Connect::IntegrationAssociation` making the function available to the
+instance. With the permission alone, `InvokeLambdaFunction` fails at runtime.
+
+The sample contact CSV reaches the bucket through an S3 `BucketDeployment`, which
+adds the CDK's own bucket-deployment Lambda and its role to the stack. Those are
+CDK-managed and not named by this project.
 
 The campaign resource is gated on a CloudFormation condition. While
 `connect/source-phone-number` is `TBD` the campaign is skipped and everything
@@ -145,12 +152,32 @@ Node.js 24, 256 MB, X-Ray active, bundled from the sibling workflow components.
 | `dev-connect-poc-workflow-reporting` | 30s | Post-call SQS queue (batch 10) |
 | `dev-connect-poc-workflow-number-import` | 900s | Nightly at 02:00 `America/New_York` (EventBridge Scheduler), plus manual invoke |
 
-Supporting resources: the nightly `dev-connect-poc-number-import-nightly`
-schedule, the post-call SQS queue and its dead-letter queue, a
-dead-letter queue for failed contact-event delivery, the OutboundIQ API key
-secret, the API base URL parameter, an SNS alarm topic and the CloudWatch alarms.
-See [Post-Call Architecture](post-call-architecture.md) for how these fit
-together.
+Supporting resources, by name:
+
+| Resource | Name |
+|----------|------|
+| Nightly import schedule (EventBridge Scheduler) | `dev-connect-poc-number-import-nightly` |
+| Contact-disconnect rule (EventBridge Rule) | `dev-connect-poc-connect-contact-disconnected` |
+| Post-call queue and DLQ | `dev-connect-poc-post-call`, `dev-connect-poc-post-call-dlq` |
+| Contact-event delivery DLQ | `dev-connect-poc-connect-contact-event-dlq` |
+| API key secret | `dev-connect-poc-outboundiq-api-key` |
+| Alarm topic | `dev-connect-poc-lambda-alarms` |
+
+Plus the API base URL SSM parameter and 15 CloudWatch alarms. Note the two
+EventBridge constructs are different services: the nightly import uses EventBridge
+Scheduler, while contact events use an EventBridge Rule on the account default bus.
+See [Post-Call Architecture](post-call-architecture.md) for how these fit together.
+
+Each stack also publishes its identifiers to SSM Parameter Store for the stacks
+downstream of it — 11 parameters in total, inventoried with their writers and
+readers in the [Operators Manual](operators-manual.md#parameter-inventory).
+
+## Other stacks
+
+[`infra-cicd`](../infra-cicd/) is deployed once by hand and is never touched by the
+pipeline. It creates the GitHub OIDC identity provider and the
+`dev-connect-poc-github-actions` deploy role. It is not part of the four-stack
+deploy order and has no dependency on the Connect instance.
 
 ## Access and credentials
 
@@ -166,11 +193,15 @@ lives — never of its value.
 | Connect agent login | `CONNECT_MANAGED` user | `sample.agent`, password supplied at deploy time via `-c agentPassword=` or `SAMPLE_AGENT_PASSWORD`. Never stored in the repo; the user is skipped entirely when no password is given. |
 | OutboundIQ API | Bearer token | Secrets Manager secret `dev-connect-poc-outboundiq-api-key`, seeded `CHANGE_ME` and replaced out of band. The runtime rejects the placeholder. |
 
-The deploy role is deliberately narrow: it can assume the account's `cdk-*`
-bootstrap roles, which hold the real deploy permissions, and read CloudFormation
-stack outputs. It trusts both the legacy and the immutable GitHub OIDC subject
+The deploy role is deliberately narrow in what it grants directly: it can assume
+the account's `cdk-*` bootstrap roles, which hold the real deploy permissions, and
+read CloudFormation stack outputs. Its effective power is therefore whatever those
+bootstrap roles hold — the GitHub role is a narrow entry point rather than a narrow
+set of capabilities. It trusts both the legacy and the immutable GitHub OIDC subject
 formats so deploys survive GitHub's transition to owner/repo IDs in the `sub`
-claim.
+claim, and both patterns are repository-scoped rather than branch-scoped, so any
+ref in this repository can assume it (open item 15 in the
+[Handoff Package](handoff.md#open-items)).
 
 ## Manual configuration
 

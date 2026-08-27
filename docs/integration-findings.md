@@ -18,7 +18,7 @@ and the path it does not work on is the one an outbound campaign uses.
 
 | Dial path | Per-prospect ANI | Verdict |
 |-----------|------------------|---------|
-| Agent-initiated outbound (queue's outbound caller flow) | Yes | **Validated** — the whisper flow invokes the Lambda before placement and sets caller ID from its response |
+| Agent-initiated outbound (queue's outbound caller flow) | Yes | **Validated in code and console export** — the whisper flow invokes the Lambda before placement and sets caller ID from its response. Live end-to-end calls are still pending; see [Still open](#still-open) |
 | Agentless campaign dial (`ConnectCampaignsV2`) | No | **Invalidated** — caller ID is fixed at campaign-creation time and no flow or Lambda can change it per contact |
 
 The mechanism itself is sound. The constraint is where Connect lets a flow run

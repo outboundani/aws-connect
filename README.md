@@ -18,8 +18,8 @@
 
 ### Where the implementation diverged from the brief
 
-The brief above is the original ask, kept for reference. Two things turned out
-differently once built, both documented in
+The brief above is the original ask, kept for reference. Three things turned out
+differently once built. The first two are documented in
 [Integration Findings](docs/integration-findings.md):
 
 - **The campaign's flow does not say hello, and cannot invoke the whisper flow.**
@@ -34,6 +34,15 @@ differently once built, both documented in
   can vary it per prospect. [Orchestrated
   Dialing](docs/orchestrated-dialing.md) designs the way around this; it is not
   built.
+- **The brief's CloudWatch conditions are metrics, not log filters.** Every
+  condition it names is emitted as an EMF custom metric from the handler rather
+  than extracted from log text by a metric filter — there are no metric filters in
+  the stack. The `> 3s` API timeout is a hard client-side abort that emits
+  `ApiTimeout`, and the `> 8s` Lambda timeout has no dedicated alarm: it surfaces
+  as the generic Lambda `Errors` alarm, with a p99 duration alarm at 6400ms as the
+  early warning. Some emitted metrics have no alarm at all. See
+  [Post-Call Architecture](docs/post-call-architecture.md#observability) for what
+  is alarmed and what is only emitted.
 
 ## Documentation
 
@@ -47,6 +56,7 @@ differently once built, both documented in
 | [Post-Call Architecture](docs/post-call-architecture.md) | Disposition reporting: event source rationale, field mapping, retries, scaling |
 | [Phone Number Import Mapping](docs/phone-import-mapping.md) | Field-level mapping from Connect phone inventory to OutboundIQ |
 | [Integration Test Plan](docs/integration-test-plan.md) | Call matrix, error scenarios, latency method, pass/fail criteria, results |
+| [`docs/test-campaign-call.sh`](docs/test-campaign-call.sh) | Helper script for a scripted campaign dial. Edit before use: it hard-codes a campaign UUID and the `outboundiq` AWS profile |
 | [Exported Flows](docs/exported-flow/) | Console-exported contact flow JSON, and how it compares to the CDK builders |
 | [Production Roadmap](docs/production-roadmap.md) | What production would require, and the follow-on Marketplace sequencing |
 | [Handoff Package](docs/handoff.md) | Deliverable index, access inventory, open items |
@@ -88,12 +98,15 @@ and stops the chain if one fails.
 
 ## CI/CD
 
-- [`.github/workflows/ci.yml`](.github/workflows/ci.yml): on PR/push, detects changed
-  components (`dorny/paths-filter`) and runs typecheck + lint + `format:check` + test (and
-  `cdk synth` for the CDK apps) only for those.
+- [`.github/workflows/ci.yml`](.github/workflows/ci.yml): on every pull request and on
+  pushes to `main`, detects changed components (`dorny/paths-filter`) and runs typecheck +
+  lint + `format:check` + test (and `cdk synth` for the CDK apps) only for those. A change
+  that touches no component directory runs no checks and the `CI gate` still reports
+  success — see open item 14 in the [handoff](docs/handoff.md#open-items).
 - [`.github/workflows/deploy-dev.yml`](.github/workflows/deploy-dev.yml): runs after the
   `CI` workflow completes on `main` and only if it succeeded (gated via `workflow_run`), or
-  on manual dispatch (which deploys the full stack). It assumes the OIDC role and deploys
+  on manual dispatch (which deploys all four runtime stacks; `infra-cicd` is never deployed
+  by the pipeline). It assumes the OIDC role and deploys
   changed components in dependency order via [`reusable-deploy.yml`](.github/workflows/reusable-deploy.yml).
   Configure branch protection to require the `CI gate` check so unreviewed/failing code
   cannot land on `main` and trigger a deploy.
@@ -106,8 +119,9 @@ and stops the chain if one fails.
   environments.
 
 Deploys are designed to stay green with no manual AWS configuration in place: the
-instance is onboarded to outbound campaigns automatically, and the manual call setting
-is gated on a condition, so both the set and unset cases deploy. While
+instance is onboarded to outbound campaigns automatically, and everything that depends
+on the manually set `connect/source-phone-number` is gated on a CloudFormation
+condition, so both the set and unset cases deploy. While
 `connect/source-phone-number` is `TBD` the campaign resource is skipped. A malformed
 `ALARM_SNS_EMAIL` is likewise dropped with a warning rather than failing the stack.
 Missing configuration surfaces at call time, not deploy time.
@@ -124,26 +138,34 @@ endpoint can be repointed without redeploying the Lambdas:
 | `/dev/connect-poc/outboundiq/api-base-url` | `https://api.outboundiq.cloud` | API base URL (change to a dev endpoint here) |
 
 The API key lives in Secrets Manager (`dev-connect-poc-outboundiq-api-key`, seeded
-`CHANGE_ME`). The Lambdas cache SSM/secret reads for ~60s, so changes take effect
-within the cache TTL.
+`CHANGE_ME`). The Lambdas cache both reads, with different TTLs: SSM parameters for
+~60s and the secret for ~5m. A change takes effect within its own TTL, so a rotated
+API key can take up to five minutes to be picked up.
 
 ## Prerequisites
 
 - Node.js 24 and npm (matches CI and the Lambda runtime)
-- AWS account (**TBD** — resolves from your CLI credentials; see each app's `lib/config/environments.ts`)
+- AWS account (**TBD** — resolves from your CLI credentials; see `lib/config/environments.ts`
+  in each of the four runtime apps, or `lib/config/settings.ts` in `infra-cicd`)
 - CDK-bootstrapped account/region (`npx cdk bootstrap`)
 
 ## Local development
 
 ```bash
-# per component
-cd <component> && npm install && npm run typecheck && npm run lint && npm test
+# per component — what CI runs
+cd <component> && npm install && npm run typecheck && npm run lint -- --max-warnings 0 \
+  && npm run format:check && npm test
+cd <component> && npx cdk synth --quiet --context environment=dev   # infra-* apps only
 
 # or, with the root task runner (POSIX make; Linux/macOS/Git Bash/WSL)
 make install
 make ci        # typecheck + lint + format-check + test across all components
 make deploy    # cdk deploy the infra apps in dependency order (ENV=dev)
 ```
+
+`make ci` is the quicker, weaker check: it omits `cdk synth` and does not pass
+`--max-warnings 0` to the linter, so it can pass on code CI rejects. Use the
+per-component commands above before pushing.
 
 > On native Windows PowerShell, run the per-component `npm` commands (make is not
 > required).
@@ -160,10 +182,15 @@ These require the AWS console / CLI and are POC-scoped to `dev`:
 4. **Load contacts** into the campaign (console/API); the S3 sample list is illustrative.
 5. **Optionally invoke the `number-import` Lambda** (`{}`, or `{ "dryRun": true }` to
    preview first). It registers the OutboundIQ campaigns, dispositions, and ANIs, and
-   runs itself nightly at 02:00 Eastern, so claiming or releasing numbers needs no
-   manual re-run — invoke it only to avoid waiting for the next run. Deploying alone
+   runs itself nightly at 02:00 Eastern, so a newly claimed number needs no manual
+   re-run — invoke it only to avoid waiting for the next run. Deploying alone
    registers nothing, and OutboundIQ rejects a dial whose disposition does not already
    exist, so this gates dial reporting as well as ANI assignment.
+   **Releasing a number does need manual follow-up**: the import only creates and
+   updates, so a released number stays an active ANI in OutboundIQ until it is
+   removed there by hand. See [phone number import
+   mapping](docs/phone-import-mapping.md) and open item 7 in the
+   [handoff](docs/handoff.md#open-items).
 
 Onboarding the instance to outbound campaigns is **not** a manual step: `infra-connect`
 does it via a custom resource. Check the `CampaignsOnboardingStatus` stack output, and

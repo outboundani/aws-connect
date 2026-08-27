@@ -8,6 +8,20 @@ alwaysApply: false
 
 # GitHub Actions CI/CD Pipeline
 
+> **This is a generic reference pattern, not a description of this repository.**
+> It documents a fuller multi-environment pipeline (Terraform, Python and frontend
+> jobs, `deploy-staging.yml` / `deploy-prod.yml`, a `.github/actions/detect-changes`
+> composite action, environment-scoped variables) — none of which exists here. This
+> repository has four workflows, is CDK-only, deploys `dev` alone, and keeps its
+> GitHub Actions variables at **repository** scope. Where the two disagree, the
+> repository is right.
+>
+> For how this repository's pipeline actually works, see the **CI/CD** section of
+> the [root README](../../../README.md#cicd), the
+> [Deployment Runbook](../../../docs/deployment-runbook.md), and the workflows in
+> `.github/workflows/` (`ci.yml`, `deploy-dev.yml`, `reusable-deploy.yml`,
+> `validate-oidc.yml`).
+
 ## Overview
 
 CI/CD pipelines using GitHub Actions to build, test, and deploy monorepo components. Each component folder (`/{componentType}-{componentName}/`) is independently validated, built, and deployed. AWS authentication uses OIDC -- no long-lived credentials (see `rules/cloud/aws/security.md`).

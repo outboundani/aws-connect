@@ -10,8 +10,10 @@ evidence, not source.
 |------|------|------|--------------------|
 | [dev-connect-poc-whisper-flow.json](dev-connect-poc-whisper-flow.json) | `dev-connect-poc-whisper-flow` | `outboundWhisper` | `PUBLISHED` |
 
-The campaign and campaign-dial flows have no export yet; see **P2.1** in the
-[Production Roadmap](../production-roadmap.md).
+The campaign contact flow (`dev-connect-poc-campaign-contact-flow`) has no export
+yet; see **P2.1** in the [Production Roadmap](../production-roadmap.md). Those are
+the only two flows the POC builds — the orchestrated dialer flow is designed but
+not built, so it has nothing to export.
 
 ## Redaction
 

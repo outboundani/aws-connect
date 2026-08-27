@@ -16,6 +16,14 @@ Per changed component (`cd <component>`):
 4. `npm test`
 5. Infra apps only (`infra-*`): `npx cdk synth --quiet --context environment=dev`
 
+Use these per-component commands, not `make ci`. The `ci` target in the root
+`Makefile` omits step 5 entirely and drops `--max-warnings 0` from step 2, so it
+can pass on code that CI rejects.
+
+Documentation-only changes (`*.md`) need none of these: every component's prettier
+glob is `{bin,lib,test}/**/*.ts`, so markdown is outside `format:check`, and no
+test reads doc content.
+
 Component notes:
 - `workflow-outbound-campaign` and `workflow-outboundiq-number-import` are
   runtime code only (no CDK app): skip step 5.
