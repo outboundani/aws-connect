@@ -1,8 +1,14 @@
 # Production Integration Roadmap
 
-What it would take to turn the validated POC into a production integration that
+What it would take to turn the POC into a production integration that
 OutboundIQ can deploy for customers, and how the follow-on Marketplace work
 sequences behind it.
+
+The POC is validated in code and against console exports of the flows; live
+end-to-end calls have not been recorded yet, and the results in [Integration Test
+Plan](integration-test-plan.md) are still to be captured. The findings this roadmap
+builds on are about what Amazon Connect does and does not allow, which is not
+contingent on those measurements — but the latency and error-path expectations are.
 
 Grounded in what the POC actually established — see [Integration
 Findings](integration-findings.md) for the verdict, [Post-Call
@@ -149,7 +155,7 @@ which is the constraint driving the move to `StartOutboundVoiceContact`.
 
 | ID | Work item | Depends on | Estimate |
 |----|-----------|-----------|----------|
-| P2.1 | Export and commit the campaign and campaign-dial flow JSON, and validate their generated flow language against fresh console exports — **the whisper flow is done** ([export](exported-flow/dev-connect-poc-whisper-flow.json)) | — | |
+| P2.1 | Export and commit the campaign contact flow JSON (`dev-connect-poc-campaign-contact-flow`, the only other flow the POC builds), and validate its generated flow language against a fresh console export — **the whisper flow is done** ([export](exported-flow/dev-connect-poc-whisper-flow.json)). The orchestrated dialer flow is not built, so it has nothing to export yet | — | |
 | P2.2 | Add explicit per-error branches in the flow if the customer requires them visible in the designer | P2.1 | |
 | P2.3 | Extend E.164 parsing beyond `+1` and `+44` to the regions OutboundIQ sells into | — | |
 | P2.4 | Add reconciliation and delete to the inventory import | — | |

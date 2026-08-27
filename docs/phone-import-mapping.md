@@ -50,8 +50,12 @@ invocation event when an operator overrides it.
 
 ## Data pulled from Amazon Connect
 
-Two read-only Connect APIs are called, and the Lambda's IAM policy grants only
-those two actions: `connect:DescribeInstance` and `connect:ListPhoneNumbersV2`.
+Two read-only Connect APIs are called, and `connect:DescribeInstance` plus
+`connect:ListPhoneNumbersV2` are the only Connect actions the Lambda's IAM policy
+grants. (It also holds SSM read on `outboundiq/*` and read access to the API key
+secret, which is what the sections below rely on.) The Connect statement is scoped
+to the account and region rather than to a single instance ARN, because
+`ListPhoneNumbersV2` does not support resource-level scoping.
 
 ### `DescribeInstance`
 
@@ -103,8 +107,12 @@ Manager (cached ~5m), sent as `Authorization: Bearer <key>`. Each request has a
 All three are written with the same upsert rule: attempt the `POST`, and if
 OutboundIQ rejects it with a client error other than `401`/`403`, re-send the
 identical payload as a `PUT`. Server errors, timeouts, and authentication
-failures propagate instead. The summary counts these separately as `created` and
-`updated`.
+failures propagate instead.
+
+The summary reports the create-versus-update split for dispositions
+(`dispositionsCreated` / `dispositionsUpdated`) and ANIs (`created` / `updated`).
+Campaigns do not: both are counted together as `campaignsEnsured`, which increments
+once per successful upsert regardless of which verb succeeded.
 
 ## Campaign mapping
 
@@ -248,6 +256,11 @@ write and makes no OutboundIQ calls at all, so `created`, `updated`,
 `campaignsEnsured`, `dispositionsCreated`, and `dispositionsUpdated` all stay at
 zero while `fetched` and `skipped` still reflect the real Connect data.
 
+Because it never reaches the OutboundIQ client, a dry run also never reads the API
+key, so it succeeds while the secret is still `CHANGE_ME`. That makes it a usable
+check of the Connect side — instance id, IAM grants, pagination, which numbers
+parse — before the key has been provisioned at all.
+
 ## Re-running the import
 
 Every write is an upsert keyed on the payload itself, so re-running the import is
@@ -265,7 +278,7 @@ Metrics are published to the `OutboundIQ/NumberImport` namespace with
 | Failure point | Behaviour | Metric |
 |---------------|-----------|--------|
 | No instance id available | Throws before any API call | `MissingInstanceId` |
-| Campaign upsert fails | Throws; dispositions and numbers are never attempted | `CampaignError` |
+| Campaign upsert fails, for any reason including auth | Throws; dispositions and numbers are never attempted | `CampaignError` only — **not** `AuthFailure`, unlike the disposition and ANI rows below, so a campaign auth failure does not trip the `AuthFailure` alarm and surfaces through `CampaignError` and the Lambda `Errors` alarm instead |
 | One disposition upsert fails | Logged and counted, registry loop continues | `DispoError` |
 | One disposition upsert fails on auth | Logged and counted, registry loop continues | `AuthFailure` |
 | `ListPhoneNumbersV2` fails | Throws; campaigns and dispositions are already ensured | (Lambda `Errors`) |
@@ -274,9 +287,11 @@ Metrics are published to the `OutboundIQ/NumberImport` namespace with
 | Any per-item error at the end | Full summary logged, then throws | (Lambda `Errors`) |
 
 Success counters are `CampaignEnsured`, `DispoCreated`, `DispoUpdated`,
-`NumbersFetched`, `AniCreated`, and `AniUpdated`. `AuthFailure` has a dedicated
-CloudWatch alarm, as does the function's `Errors` metric, so a partial run pages
-an operator rather than returning a success payload someone has to read.
+`NumbersFetched`, `AniCreated`, and `AniUpdated`. `CampaignEnsured` is emitted once
+after both campaigns succeed, carrying the running total of `2`, rather than once
+per campaign. `AuthFailure` has a dedicated CloudWatch alarm, as does the function's
+`Errors` metric, so a partial run pages an operator rather than returning a success
+payload someone has to read.
 
 Neither side is retried in-process: the Connect calls use only the AWS SDK's
 default retries, and a failed OutboundIQ write is not re-attempted beyond the
@@ -294,6 +309,10 @@ CLI syntax for setting them.
 | `SSM_PARAM_PREFIX` env var | `/dev/connect-poc` | Prefix for the runtime parameter reads |
 | `OUTBOUNDIQ_API_KEY_SECRET_ID` env var | ARN of `dev-connect-poc-outboundiq-api-key` | API key lookup; the seeded `CHANGE_ME` value is rejected |
 | `outboundiq/api-base-url` parameter | `https://api.outboundiq.cloud` | API base URL, changeable without a redeploy |
+
+The function itself runs with a 900s timeout and 256 MB of memory — the stack
+default, which `number-import` does not override despite being the only batch
+workload of the four.
 
 ## Known gaps
 

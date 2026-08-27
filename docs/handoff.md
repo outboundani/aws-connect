@@ -17,7 +17,7 @@ is deployed and [Deployment Runbook](deployment-runbook.md) for how to operate i
 | [`infra-campaign`](../infra-campaign/) | Contact flows, contact-list bucket, agentless campaign |
 | [`workflow-outbound-campaign`](../workflow-outbound-campaign/) | Runtime code: `ani-lookup`, `post-call`, `reporting` |
 | [`workflow-outboundiq-number-import`](../workflow-outboundiq-number-import/) | Runtime code: `number-import` |
-| `docs/` | The documents indexed below, including [Orchestrated Dialing](orchestrated-dialing.md) — a design for work not yet built |
+| `docs/` | Every document in this package, indexed in the [root README](../README.md#documentation) — including [Orchestrated Dialing](orchestrated-dialing.md), a design for work not yet built |
 
 Deploy order is `infra-cicd` (once) then `infra-connect`,
 `infra-connect-admin`, `infra-lambdas`, `infra-campaign`. Each component has its
@@ -90,8 +90,9 @@ Known and accepted as of handoff. Grouped by what a reader would do about them.
    the live API.
 5. **Flow language is modeled on console exports.** The whisper flow is now
    validated against a real one ([export](exported-flow/dev-connect-poc-whisper-flow.json));
-   do the same for the campaign and campaign-dial flows before any production
-   deploy.
+   do the same for the campaign contact flow before any production deploy. It is
+   the only other flow the POC builds — the orchestrated dialer flow is designed
+   but not built, so there is nothing to export for it yet.
 6. **The Campaigns V2 limitation should be confirmed with AWS.** It is the one
    finding that rests on a service limitation rather than observed behaviour.
 
@@ -113,3 +114,42 @@ Known and accepted as of handoff. Grouped by what a reader would do about them.
     the `TBD` source phone number. Redeploying `infra-connect` resets the phone
     number to `TBD`. Until the API key is replaced, the nightly `number-import`
     fails and alarms every night.
+
+### Repository and pipeline
+
+14. **The `CI gate` check reports success when no component changed.** The build
+    matrix is skipped when `dorny/paths-filter` matches nothing
+    ([ci.yml](../.github/workflows/ci.yml)), and the gate treats only `failure`
+    and `cancelled` as fatal — not `skipped`. So a change confined to `docs/`, the
+    `Makefile`, the root `README.md`, or `.github/workflows/**` satisfies the
+    required status check with no typecheck, lint, format, test or synth having
+    run. A change to `ci.yml` itself is therefore never validated by `ci.yml`.
+    Harmless for documentation, worth knowing before relying on the gate as the
+    sole merge guard.
+15. **The deploy role trusts any ref in this repository, not just `main`.** Both
+    OIDC subject patterns in
+    [cicd-stack.ts](../infra-cicd/lib/stacks/cicd-stack.ts) end in `:*`, which the
+    code comments as intentional. Branch protection on `main` is a GitHub-side
+    control over *what runs*; it does not restrict *what can assume the role*. Any
+    workflow on any branch that requests the OIDC token can assume the deploy role
+    and from there the `cdk-*` bootstrap roles. Acceptable for a single-developer
+    POC; tighten to `ref:refs/heads/main` before the account holds anything real.
+16. **`make ci` is not equivalent to GitHub CI.** The [Makefile](../Makefile) `ci`
+    target omits `cdk synth`, and its `lint` target omits `--max-warnings 0`. The
+    per-component commands under "Verifying the code locally" above are the
+    accurate mirror; `make ci` is the faster, weaker check.
+17. **`resolveDisposition` reads contact tags directly, not merged tags.** Every
+    other field in the mapper resolves through a helper that lets the EventBridge
+    event's own tags win, so a `disposition` tag on the event is silently ignored
+    while one on the contact record is honoured. No impact today because nothing
+    sets either (item 3), but the inconsistency should be resolved alongside that
+    work rather than discovered during it. See [Post-Call
+    Architecture](post-call-architecture.md#disposition-precedence).
+18. **Several emitted metrics have no alarm.** Most consequentially, `reporting`'s
+    `ApiError` — which is where every `POST /dials` timeout, 5xx and unparseable
+    response lands — is unalarmed, so an OutboundIQ outage surfaces only
+    indirectly via the post-call DLQ-depth alarm after three failed receives.
+    `DispositionEnqueueFailed`, the success counters, and `ani-lookup`'s
+    `MalformedResponse` and `ApiError` are likewise emitted without alarms. Full
+    list in [Post-Call
+    Architecture](post-call-architecture.md#observability).

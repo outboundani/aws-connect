@@ -107,7 +107,7 @@ contact tags. Tags are merged with the event's own tags winning.
 |------------|--------|-------|
 | `campaign_id` | `tags.campaign_id`, else `<instance-id>-outbound` | Deliberately **not** Connect's campaign UUID — OutboundIQ knows this instance by the id `number-import` created and `ani-lookup` assigns against. Console test calls have no Connect campaign and still belong to it. |
 | `campaign_name` | `attributes.campaign_name`, else `tags.campaign_name`, else `<instance alias> Outbound` | **Required in practice.** OutboundIQ matches a dial on the campaign *name*, not just `campaign_id`: a dial with an empty name is accepted by the API and then never appears in the dashboard. The derived value comes from the same helper `number-import` registers the campaign with, so the two cannot disagree. |
-| `agent_name` | `DescribeUser` `Username` for `detail.agentInfo.agentArn` | Empty for agentless dials, and the user id if the lookup fails. |
+| `agent_name` | `DescribeUser` `Username` for `detail.agentInfo.agentArn` | Empty when there is no `agentArn` at all, which is every agentless dial. The user id is the fallback only when the ARN is present but the lookup fails. |
 | `from_number` | precedence below | Required. |
 | `disposition_name` | precedence below | Must exist in OutboundIQ or `POST /dials` rejects it. |
 | `to_number` | `DescribeContact` `CustomerEndpoint`, else `tags.to_number` | Required. |
@@ -116,7 +116,7 @@ contact tags. Tags are merged with the event's own tags winning.
 | `zip` | `attributes.prospect_zip`, else `tags.zip` | |
 | `sys_created_date_original` | date part of `initiationTimestamp`, falling back to `datetime` | `YYYY-MM-DD`. |
 | `total_dial_attempts` | `attributes.total_dial_attempts`, else tag | |
-| `skill_name` | `DescribeQueue` `Name` for `detail.queueInfo.queueArn` | The queue id if the lookup fails. |
+| `skill_name` | `DescribeQueue` `Name` for `detail.queueInfo.queueArn` | Empty when the event carries no queue info. The queue id is the fallback only when the ARN is present but the lookup fails. |
 | `lead_source` | `attributes.lead_source`, else tag | |
 | `dial_id` | `detail.contactId` | |
 
@@ -172,10 +172,14 @@ authoritative answer and this fires on every dial — see
 
 `resolveDisposition` picks the most specific value available:
 
-1. An explicit `disposition` attribute or tag. **Nothing sets this today**, and
-   because it bypasses the registry an arbitrary value here would be rejected by
-   `POST /dials`. Tracked as a known gap in [Phone Number Import
-   Mapping](phone-import-mapping.md).
+1. An explicit `disposition` contact attribute, or a `disposition` tag on the
+   contact record. **Nothing sets this today**, and because it bypasses the
+   registry an arbitrary value here would be rejected by `POST /dials`. Tracked as
+   a known gap in [Phone Number Import Mapping](phone-import-mapping.md). Note this
+   is the one field that reads the contact's tags directly rather than through the
+   merge described above, so a `disposition` tag on the EventBridge event itself is
+   not consulted — see open item 17 in the [Handoff
+   Package](handoff.md#open-items).
 2. `AnsweringMachineDetectionStatus`, unless it is one of the uninformative
    values in `UNINFORMATIVE_AMD_STATUSES`. `VOICEMAIL_BEEP` tells OutboundIQ far
    more than `CUSTOMER_DISCONNECT` does.
@@ -242,14 +246,34 @@ All handlers emit structured JSON logs and EMF metrics in the
 | `post-call` | `DispositionEnqueued`, `DispositionEnqueueFailed`, `DispositionSkippedIncomplete`, `FromNumberFallback`, `ContactLookupFailed` (enrichment or the instance-alias lookup) |
 | `reporting` | `ItemsProcessed`, `ItemsFailed`, `AuthFailure`, `ApiError`, `MalformedResponse` |
 
+These are metrics only. There are no CloudWatch Logs metric filters anywhere in
+the stack — every custom metric above is emitted directly as EMF by the handler.
+
 Alarmed, all notifying the `lambda-alarms` SNS topic: Lambda error count per
 function, both DLQ depths above zero, and the EMF metrics
 `DispositionSkippedIncomplete`, `ContactLookupFailed` (post-call) plus
 `AuthFailure` and `MalformedResponse` (reporting). X-Ray tracing is active on
 every function.
 
-Note what is **not** alarmed: `FromNumberFallback` fires on every agentless
-campaign dial by design, so alarming it would be permanently in alarm.
+Note what is **not** alarmed:
+
+- `FromNumberFallback` fires on every agentless campaign dial by design, so
+  alarming it would be permanently in alarm. This one is deliberate.
+- `DispositionEnqueueFailed` (post-call) and `ApiError` (reporting) have no alarm.
+  The second matters most: `reporting`'s alarmed `MalformedResponse` covers only
+  poison SQS messages, while every actual `POST /dials` failure — timeout, 5xx,
+  unparseable body — is caught as `ApiError`. A total OutboundIQ outage therefore
+  raises no metric alarm of its own. It does eventually surface, because failed
+  records return in `batchItemFailures` and reach the post-call DLQ after three
+  receives, and the DLQ-depth alarm does fire — but that is a slower and less
+  specific signal than the metric implies.
+- The success counters (`DispositionEnqueued`, `ItemsProcessed`) are emitted but
+  never alarmed, so a pipeline that silently stops reporting is not paged.
+- On the `ani-lookup` side, `MalformedResponse` and `ApiError` are likewise
+  emitted without alarms; `ApiTimeout`, `AuthFailure` and `AttributeWriteFailed`
+  are the three that alarm.
+
+Tracked as open item 18 in the [Handoff Package](handoff.md#open-items).
 
 ## Production considerations
 

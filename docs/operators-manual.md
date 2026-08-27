@@ -17,8 +17,9 @@ For the `dev` environment (`project = connect-poc`) the prefix is
 `/dev/connect-poc`. Examples below use the `dev` prefix; substitute the
 environment name for other environments.
 
-The prefix is produced by `ssmParamPath(config, key)` in each infra component's
-`lib/config/naming.ts`, and the runtime Lambdas receive `/{env}/{project}` via
+Full paths are produced by `ssmParamPath(config, key)` in each infra component's
+`lib/config/naming.ts`. The prefix on its own comes from `ssmParamPrefix(config)`,
+which exists only in `infra-lambdas`, and is what the runtime Lambdas receive as
 the `SSM_PARAM_PREFIX` environment variable.
 
 ## How parameters are set
@@ -32,8 +33,9 @@ Each parameter is set in one of three ways:
 - **Seeded + operator override** — The stack seeds a usable default on deploy,
   but the value is read at runtime so an operator can change it without a
   redeploy. Note the redeploy caveat below.
-- **Manual placeholder** — The stack seeds a placeholder (`TBD` or a blank
-  space) that an operator MUST replace before the dependent component works.
+- **Manual placeholder** — The stack seeds a placeholder that an operator MUST
+  replace before the dependent component works. Only one parameter is of this kind
+  today, `connect/source-phone-number`, seeded `TBD`.
 
 > Redeploy caveat: any parameter that a stack seeds (the "seeded" and "manual
 > placeholder" kinds) is reset to its seed value whenever that stack is
@@ -43,11 +45,11 @@ Each parameter is set in one of three ways:
 
 ## Parameter inventory
 
-### `connect/*` — Amazon Connect identifiers and manual call settings
+### `connect/*` — Amazon Connect identifiers and the manually set source number
 
 | Parameter (dev path) | Written by | Read by | How set | Seed value |
 |----------------------|------------|---------|---------|------------|
-| `/dev/connect-poc/connect/instance-arn` | `infra-connect` | `infra-connect-admin`, `infra-campaign` | Dynamic (deploy) | Connect instance ARN |
+| `/dev/connect-poc/connect/instance-arn` | `infra-connect` | `infra-connect-admin`, `infra-campaign`, `infra-lambdas` (the contact-disconnect EventBridge rule's `instanceArn` filter) | Dynamic (deploy) | Connect instance ARN |
 | `/dev/connect-poc/connect/instance-id` | `infra-connect` | `infra-lambdas` (number-import `CONNECT_INSTANCE_ID`), `infra-campaign` | Dynamic (deploy) | Connect instance id |
 | `/dev/connect-poc/connect/queue-arn` | `infra-connect-admin` | `infra-campaign` | Dynamic (deploy) | Connect queue ARN |
 | `/dev/connect-poc/connect/source-phone-number` | `infra-connect` | `infra-campaign` (campaign source number **and** the queue's outbound caller ID) | Manual placeholder | `TBD` |
@@ -71,7 +73,7 @@ Each parameter is set in one of three ways:
 
 | Parameter (dev path) | Written by | Read by | How set | Seed value |
 |----------------------|------------|---------|---------|------------|
-| `/dev/connect-poc/campaign/campaign-arn` | `infra-campaign` | (reference / diagnostics) | Dynamic (deploy) | Outbound campaign ARN |
+| `/dev/connect-poc/campaign/campaign-arn` | `infra-campaign` | (reference / diagnostics) | Dynamic (deploy) | Outbound campaign ARN. **Created only when `connect/source-phone-number` is set** — it carries the same CloudFormation condition as the campaign itself, so while the number is `TBD` this parameter does not exist. |
 | `/dev/connect-poc/campaign/whisper-flow-arn` | `infra-campaign` | (reference / diagnostics) | Dynamic (deploy) | Whisper contact flow ARN |
 
 ## Producer / consumer overview
@@ -86,7 +88,7 @@ flowchart LR
 
   connect -->|"connect/instance-arn, instance-id"| admin
   connect -->|"connect/instance-arn, instance-id, source-phone-number"| campaign
-  connect -->|"connect/instance-id"| lambdas
+  connect -->|"connect/instance-id, instance-arn"| lambdas
   admin -->|"connect/queue-arn"| campaign
   lambdas -->|"lambda/ani-lookup-arn"| campaign
   lambdas -->|"outboundiq/api-base-url (all)"| runtime

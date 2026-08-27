@@ -9,8 +9,8 @@ parameter. Read the redeploy caveat there before setting manual values.
 
 - Node.js 24 and npm (matches CI and the Lambda runtime).
 - AWS credentials for the target account (the account/region resolve from
-  `CDK_DEFAULT_ACCOUNT` / `CDK_DEFAULT_REGION`; see each app's
-  `lib/config/environments.ts`).
+  `CDK_DEFAULT_ACCOUNT` / `CDK_DEFAULT_REGION`; see `lib/config/environments.ts` in
+  each of the four runtime apps, or `lib/config/settings.ts` in `infra-cicd`).
 - CDK-bootstrapped account/region (`npx cdk bootstrap`).
 
 ## 1. One-time CI/CD bootstrap
@@ -46,7 +46,8 @@ make that true:
   configuration: without it neither contact flow nor the campaign can be created.
   It is asynchronous and nothing waits for it; the two stacks deploying in between
   supply the wait. See the onboarding limitations in section 7.
-- `infra-campaign` gates the manual call setting on a condition, so both the set and
+- `infra-campaign` gates everything that depends on the manually set
+  `connect/source-phone-number` on a CloudFormation condition, so both the set and
   unset cases deploy. While `connect/source-phone-number` is `TBD` the campaign
   resource and the phone-number lookup are skipped entirely, the queue gets its
   whisper flow link without a caller ID number, and a placeholder can never reach a
@@ -118,8 +119,11 @@ of band; changing the flow in code and deploying restores it.
 1. **Load contacts** into the campaign (console/API); the S3 sample list is
    illustrative only.
 2. **Import numbers into OutboundIQ**: the `number-import` Lambda runs itself
-   nightly at 02:00 `America/New_York`, so no action is required to keep
-   OutboundIQ current. Two reasons to invoke it by hand:
+   nightly at 02:00 `America/New_York`, so newly claimed numbers reach OutboundIQ
+   with no action required. **Releases are the exception**: the import only creates
+   and updates, so a number released in Connect stays an active ANI in OutboundIQ
+   until it is removed there by hand (see the "Releasing a phone number" section
+   below). Two reasons to invoke it by hand:
    - `{ "dryRun": true }` — pre-flight check. Fetches and maps numbers and logs
      what would be written, with no OutboundIQ writes. Do this once after the
      API key is set, rather than discovering a misconfiguration at 2 AM.
@@ -168,9 +172,14 @@ of band; changing the flow in code and deploying restores it.
   ```bash
   aws connectcampaignsv2 tag-resource --arn <campaign-arn> --tags owner=<instance-arn>
   ```
-- **ANI lookup**: place (or simulate) an outbound campaign call and confirm the
-  whisper flow sets the ANI; check the `ani-lookup` logs and the
-  `AniAssignedSuccess` metric.
+- **ANI lookup**: place an **agent-initiated** outbound call from the CCP, on the
+  queue `infra-campaign` attaches the whisper flow to, and confirm the whisper flow
+  sets the ANI; check the `ani-lookup` logs and the `AniAssignedSuccess` metric.
+  It must be an agent-initiated call: an agentless campaign dial presents the
+  campaign's fixed source number, never runs the whisper flow, and so will show no
+  ANI assignment. That is the expected result on that path, not a fault — see
+  [Integration Findings](integration-findings.md#what-was-invalidated-and-why) and
+  cause 1 under **Dial attribution** below.
 - **Post-call -> reporting**: after a call disconnects, confirm a message flows
   through the post-call SQS queue and the `reporting` Lambda posts to
   `/dials` (`ItemsProcessed` metric, no DLQ growth). An agent-initiated call
@@ -292,6 +301,13 @@ aws connect describe-queue --instance-id <instance-id> --queue-id <queue-id> \
 
 Whether Connect refuses the release outright while the reference exists has not been
 confirmed; clearing it first avoids finding out during a teardown.
+
+**Also remove the ANI from OutboundIQ.** The nightly `number-import` only creates and
+updates the numbers Connect currently reports; it has no reconciliation or delete pass,
+so a released number remains an active ANI in OutboundIQ and can still be assigned to a
+dial. Delete it in the OutboundIQ UI (or via its API) as part of the release. See
+[Phone Number Import Mapping](phone-import-mapping.md) and open item 7 in the
+[Handoff Package](handoff.md#open-items).
 
 ### Known onboarding limitations
 
